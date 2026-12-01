@@ -70,7 +70,7 @@ type Ceiling struct {
 	Sources  []string `json:"sources"`
 }
 
-// Rule is one ordered allow or drop; the first rule that matches decides.
+// Rule lets its sources in on its protocol and ports.
 type Rule struct {
 	Action   string   `json:"action"`
 	Sources  Sources  `json:"sources"`
@@ -242,7 +242,7 @@ func (t Target) validate() error {
 		}
 	}
 	for _, r := range t.Rules {
-		if r.Action != "allow" && r.Action != "drop" {
+		if r.Action != "allow" {
 			return errInvalid
 		}
 		if !r.Sources.Any && !names(r.Sources.Sets) {
@@ -253,7 +253,7 @@ func (t Target) validate() error {
 			if !validRanges(r.Ports, false) {
 				return errInvalid
 			}
-		case "ping", "any":
+		case "ping":
 			if !validRanges(r.Ports, true) {
 				return errInvalid
 			}

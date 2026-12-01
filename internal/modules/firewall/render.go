@@ -287,12 +287,8 @@ func structure(t Target, mark string) string {
 		}
 	}
 	for _, r := range t.Rules {
-		verdict := "accept"
-		if r.Action == "drop" {
-			verdict = "drop"
-		}
 		for _, match := range ruleMatches(r) {
-			line("%s %s", match, verdict)
+			line("%s accept", match)
 		}
 	}
 	for _, rule := range strings.Split(finalRecord, "\n") {
@@ -316,20 +312,14 @@ var families = []family{
 	{number: 6, ip: "ip6", icmp: "icmpv6", ceilingHits: hitCeiling6},
 }
 
-// ruleMatches expands one rule into nftables rules with the same verdict, one
-// per source set and address family where it names sets.
+// ruleMatches expands one allow rule into nftables matches, one per source set
+// and address family where it names sets.
 func ruleMatches(r Rule) []string {
 	protocol := func(f family) string {
-		switch r.Protocol {
-		case "tcp", "udp":
-			return fmt.Sprintf("%s dport %s", r.Protocol, ports(r.Ports))
-		case "ping":
+		if r.Protocol == "ping" {
 			return f.icmp + " type echo-request"
 		}
-		return ""
-	}
-	join := func(parts ...string) string {
-		return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " ")
+		return fmt.Sprintf("%s dport %s", r.Protocol, ports(r.Ports))
 	}
 	var matches []string
 	if r.Sources.Any {
@@ -339,12 +329,12 @@ func ruleMatches(r Rule) []string {
 			}
 			return matches
 		}
-		// An empty match is a rule for every packet.
+		// TCP and UDP ports match both families in one rule.
 		return []string{protocol(families[0])}
 	}
 	for _, source := range r.Sources.Sets {
 		for _, f := range families {
-			matches = append(matches, join(fmt.Sprintf("%s saddr @%s", f.ip, memberSet(source, f.number)), protocol(f)))
+			matches = append(matches, fmt.Sprintf("%s saddr @%s %s", f.ip, memberSet(source, f.number), protocol(f)))
 		}
 	}
 	return matches

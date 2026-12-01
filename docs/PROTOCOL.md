@@ -200,10 +200,10 @@ key 是 Cloud 的一个下载限速：自动限速的单位（一份订阅在一
 | `blocked` | 封禁用的集合名，或 null |
 | `exempt` | 命中即跳过封禁的集合名（自有节点），或 null |
 | `ceilings` | 入站上限，最多 256 条，每条必须且只能包含 `protocol`（`tcp`/`udp`）、`ports`、`sources`（1–64 个集合名）：目的端口在 `ports`、来源不在任何一个 `sources` 集合里的包被挡 |
-| `rules` | 按生效顺序排好的规则，最多 512 条，每条必须且只能包含 `action`（`allow`/`drop`）、`sources`（字符串 `"any"`，或 1–64 个集合名；空数组是格式错误，“没有来源”不会被当成所有人）、`protocol`（`tcp`/`udp`/`ping`/`any`）、`ports` |
+| `rules` | 放行规则，最多 512 条，每条必须且只能包含 `action`（只有 `allow`）、`sources`（字符串 `"any"`，或 1–64 个集合名；空数组是格式错误，“没有来源”不会被当成所有人）、`protocol`（`tcp`/`udp`/`ping`）、`ports` |
 | `forwards` | 端口转发，最多 256 条，每条必须且只能包含 `protocol`（`tcp`/`udp`）、`port`（本机对外端口）、`to`（规范写法的 IPv4 单个地址，不能是 0.0.0.0、回环、组播或广播）、`to_port`；同一 `protocol` + `port` 只能出现一次。只转 IPv4 |
 
-`ports` 是 1–64 段 `[起, 止]`（1–65535，起不大于止）；规则的 `protocol` 为 `ping`、`any` 时 `ports` 必须是空数组。TCP 和 UDP 都要的规则或转发由 Cloud 拆成两条；`ping` 是 IPv4 与 IPv6 的回显请求。空目标是 `{"mode":"off","retry":0,"sets":{},"blocked":null,"exempt":null,"ceilings":[],"rules":[],"forwards":[]}`；模块开着时 key 不退役。最大的目标约 220 KiB，远在消息上限之内。
+`ports` 是 1–64 段 `[起, 止]`（1–65535，起不大于止）；规则的 `protocol` 为 `ping` 时 `ports` 必须是空数组。TCP 和 UDP 都要的规则或转发由 Cloud 拆成两条；`ping` 是 IPv4 与 IPv6 的回显请求。空目标是 `{"mode":"off","retry":0,"sets":{},"blocked":null,"exempt":null,"ceilings":[],"rules":[],"forwards":[]}`；模块开着时 key 不退役。最大的目标约 220 KiB，远在消息上限之内。
 
 - **表**：只有一张 `inet akastr_firewall`，IPv4 与 IPv6 共用一套规则，不按本机地址匹配（有的节点公网地址不在网卡上）。别的表、`/etc/nftables.conf`、`/etc/sysctl*` 与 sshd 配置不读不改。
 - **链**（`observe`、`enforce` 都有全部五条；`off` 且有转发时只有中间三条，不封禁、不筛选、不记录）：
@@ -215,7 +215,7 @@ key 是 Cloud 的一个下载限速：自动限速的单位（一份订阅在一
      1. 回环放行。
      2. 保底放行：已建立及相关连接；RFC 4890 4.4.1 要求主机不丢的 ICMPv6（差错报文、组播侦听、邻居发现与路由通告、反向邻居发现、SEND 与组播路由通告）；IPv4 的不可达、超时与参数错误；来自 `fe80::/10`、源端口 547 到目的端口 546 的 DHCPv6 回包。不含 ping。
      3. `ceilings`：命中就记录；`enforce` 丢弃，`observe` 继续往下走。
-     4. `rules`：逐条，命中第一条即停（放行或丢弃）。
+     4. `rules`：命中任何一条即放行。
      5. 兜底：记录；`enforce` 丢弃，`observe` 放行。
   
   转发流量只受封禁和过路包检查约束，不经过入站上限、规则组和兜底。

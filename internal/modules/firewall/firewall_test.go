@@ -381,7 +381,7 @@ func TestFailedLookupKeepsTheLastAddresses(t *testing.T) {
 // Neither an empty set nor a missing source list can open the node to everyone.
 func TestNoSourcesNeverMeansEveryone(t *testing.T) {
 	empty := `{"mode":"enforce","retry":0,"sets":{"x":{"addresses":[],"domains":[]}},"blocked":null,"exempt":null,"ceilings":[],
-		"rules":[{"action":"allow","sources":[],"protocol":"any","ports":[]}],"forwards":[]}`
+		"rules":[{"action":"allow","sources":[],"protocol":"tcp","ports":[[22,22]]}],"forwards":[]}`
 	if _, err := decodeTarget([]byte(empty)); err == nil {
 		t.Fatal("an empty source list was accepted")
 	}
@@ -400,7 +400,8 @@ func TestNoSourcesNeverMeansEveryone(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := render(valid, nil, placement{}).rules
-	if !strings.Contains(rules, "ip saddr @m_x_4 accept") || regexp.MustCompile(`(?m)^\s+accept$`).MatchString(rules) {
+	if !strings.Contains(rules, "ip saddr @m_x_4 tcp dport { 22 } accept") ||
+		regexp.MustCompile(`(?m)^\s+tcp dport \{ 22 \} accept$`).MatchString(rules) {
 		t.Fatalf("rule for an empty set:\n%s", rules)
 	}
 }
