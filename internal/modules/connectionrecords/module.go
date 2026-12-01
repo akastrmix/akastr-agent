@@ -149,7 +149,8 @@ type Records struct {
 	gapsChanged bool
 	pending     *protocol.ReportBody
 	// pendingSize is how many bytes of the queue the batch waiting fills, and
-	// acked how many the batches acknowledged since the last flush fill.
+	// acked how many at the queue's start were acknowledged but are still
+	// on disk: the next batch starts after them.
 	pendingSize, acked int64
 	pendingGaps        int
 	pendingFull        bool
@@ -335,10 +336,17 @@ func (r *Records) flush() {
 			_ = encoder.Encode(rec)
 		}
 		if over := s.queued() + int64(data.Len()) - s.limit; over > 0 {
-			// The oldest go, and the batch waiting is among them.
+			// The oldest go, and the batch waiting is among them. What was
+			// acknowledged since the flush began leaves first.
 			r.mu.Lock()
+			late := r.acked
 			r.pending, r.pendingSize, r.pendingGaps, r.acked = nil, 0, 0, 0
 			r.mu.Unlock()
+			if late > 0 {
+				if err := s.ack(late); err != nil {
+					slog.Warn("connection records queue not shortened", "error", err.Error())
+				}
+			}
 			g, err := s.drop(max(over, s.limit/10))
 			if err != nil {
 				slog.Warn("connection records queue not shortened", "error", err.Error())
@@ -379,20 +387,22 @@ func (r *Records) flush() {
 // gaps.
 func (r *Records) send(publish module.Publish) {
 	r.mu.Lock()
-	waiting := r.pending != nil
+	// With no batch waiting no acknowledgement can come, so what was
+	// acknowledged stays put while the next batch is read after it.
+	waiting, acked := r.pending != nil, r.acked
 	r.mu.Unlock()
 	if !waiting {
-		records, size, err := r.spool.read(maxBatch)
+		records, size, err := r.spool.read(acked, maxBatch)
 		if err != nil {
 			slog.Warn("connection records queue unreadable", "error", err.Error())
 			return
 		}
+		r.mu.Lock()
 		if len(records) == 0 && size > 0 {
-			// Only lines that are not records.
-			_ = r.spool.ack(size)
+			// Only lines that are not records: they leave as if acknowledged.
+			r.acked += size
 			size = 0
 		}
-		r.mu.Lock()
 		gaps := r.gaps[:min(len(r.gaps), maxGaps)]
 		if len(records) > 0 || len(gaps) > 0 {
 			if data, err := json.Marshal(batch{Records: records, Gaps: gaps}); err == nil {

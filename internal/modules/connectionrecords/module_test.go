@@ -33,6 +33,14 @@ func lineAt(seconds int, source string, backlog bool) accesslog.Line {
 	return l
 }
 
+// newRecords opens the module on a file system with room to spare, whatever
+// the one the test runs on has.
+func newRecords(dir string) *Records {
+	r := New(dir)
+	r.free = func(string) (int64, error) { return 1 << 40, nil }
+	return r
+}
+
 // sent collects what the module publishes.
 type sent []protocol.ReportBody
 
@@ -74,7 +82,7 @@ func sources(records []map[string]any) string {
 // The first start reads no old line again: there is no record of which were
 // sent.
 func TestRecordsOfLinesAndEndedConnections(t *testing.T) {
-	r := New(t.TempDir())
+	r := newRecords(t.TempDir())
 	backlog := line("ak-a", "203.0.113.1:1000")
 	backlog.Backlog = true
 	untimed := line("ak-a", "203.0.113.1:1001")
@@ -116,7 +124,7 @@ func TestRecordsOfLinesAndEndedConnections(t *testing.T) {
 // One batch at a time waits for its acknowledgement and goes again until it
 // comes; a full batch is written and sent at once.
 func TestBatchesWaitForTheirAcknowledgement(t *testing.T) {
-	r := New(t.TempDir())
+	r := newRecords(t.TempDir())
 	var lines []accesslog.Line
 	for i := range 2500 {
 		lines = append(lines, line("ak-a", fmt.Sprintf("203.0.113.1:%d", 1000+i)))
@@ -163,7 +171,7 @@ func TestBatchesWaitForTheirAcknowledgement(t *testing.T) {
 // sends it again.
 func TestQueueOutlivesTheProcess(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), Name)
-	r := New(dir)
+	r := newRecords(dir)
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false), lineAt(1, "203.0.113.1:2", false)})
 	var out sent
 	r.step(out.publish)
@@ -173,7 +181,7 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 		}
 	}
 	// Restarted without an acknowledgement, and again after one.
-	next := New(dir)
+	next := newRecords(dir)
 	next.step(out.publish)
 	if records, _ := decode(t, out[1]); len(out) != 2 || sources(records) != "203.0.113.1:1 203.0.113.1:2" || out[1].ReportID == out[0].ReportID {
 		t.Fatalf("after a restart %d reports: %v", len(out), records)
@@ -184,7 +192,7 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(dir, queueFile)); err != nil || info.Size() != 0 || len(out) != 2 {
 		t.Fatalf("an acknowledged queue holds %v bytes; %d reports", info.Size(), len(out))
 	}
-	last := New(dir)
+	last := newRecords(dir)
 	last.step(out.publish)
 	if len(out) != 2 {
 		t.Fatalf("an acknowledged batch went again")
@@ -194,7 +202,7 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 	queue.WriteString(`{"at":"2026-10-26T12:15:08.000000Z","email":"ak-a`)
 	queue.Close()
 	last.spool.close()
-	torn := New(dir)
+	torn := newRecords(dir)
 	torn.Lines([]accesslog.Line{lineAt(2, "203.0.113.1:3", false)})
 	torn.step(out.publish)
 	if records, _ := decode(t, out[2]); sources(records) != "203.0.113.1:3" {
@@ -207,14 +215,14 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 // no longer reaches back that far, the time between is a gap.
 func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 	dir := t.TempDir()
-	r := New(dir)
+	r := newRecords(dir)
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false), lineAt(10, "203.0.113.1:2", false)})
 	var out sent
 	r.step(out.publish)
 	r.Acknowledge(out[0].ReportID)
 	r.step(out.publish)
 
-	r = New(dir)
+	r = newRecords(dir)
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", true), lineAt(10, "203.0.113.1:2", true), lineAt(20, "203.0.113.1:3", true)})
 	r.Lines([]accesslog.Line{lineAt(30, "203.0.113.1:4", false)})
 	r.step(out.publish)
@@ -226,7 +234,7 @@ func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 	r.step(out.publish)
 
 	// The log's tail now starts after the last line queued.
-	r = New(dir)
+	r = newRecords(dir)
 	r.Lines([]accesslog.Line{lineAt(90, "203.0.113.1:5", true), lineAt(95, "203.0.113.1:6", false)})
 	r.step(out.publish)
 	records, gaps = decode(t, out[2])
@@ -235,7 +243,7 @@ func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 		t.Fatalf("read again %v, gaps %v", sources(records), gaps)
 	}
 	// Until Cloud has the gap it goes with every batch, also after a restart.
-	r = New(dir)
+	r = newRecords(dir)
 	r.step(out.publish)
 	if records, gaps := decode(t, out[3]); len(records) != 2 || !reflect.DeepEqual(gaps, want) {
 		t.Fatalf("after a restart %v, gaps %v", records, gaps)
@@ -252,7 +260,7 @@ func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 // them; with the disk nearly full nothing more is written. Either way what is
 // lost is a gap from the first record's time to the last, with how many.
 func TestFullQueueDropsRecordsIntoAGap(t *testing.T) {
-	r := New(t.TempDir())
+	r := newRecords(t.TempDir())
 	var out sent
 	write := func(from, n int) {
 		var lines []accesslog.Line
@@ -292,7 +300,7 @@ func TestFullQueueDropsRecordsIntoAGap(t *testing.T) {
 // Turning the module off removes its queue.
 func TestLeftoversRemoveTheQueue(t *testing.T) {
 	stateDir := t.TempDir()
-	r := New(Directory(stateDir))
+	r := newRecords(Directory(stateDir))
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false)})
 	var out sent
 	r.step(out.publish)
@@ -312,7 +320,7 @@ func TestLeftoversRemoveTheQueue(t *testing.T) {
 // A batch of the largest records with every gap still fits one protocol
 // message.
 func TestFullBatchFitsOneMessage(t *testing.T) {
-	r := New(t.TempDir())
+	r := newRecords(t.TempDir())
 	big := line("ak-"+strings.Repeat("z", 61), "[2001:db8:ffff:ffff:ffff:ffff:ffff:ffff]:65535")
 	big.Dest.Host, big.Outbound = strings.Repeat("a", 255), strings.Repeat("o", maxOutbound)
 	for range maxBatch {
@@ -327,5 +335,62 @@ func TestFullBatchFitsOneMessage(t *testing.T) {
 	message, err := protocol.Encode("report", out[0])
 	if err != nil || len(message) > protocol.MaxMessage || len(records) != maxBatch || len(gaps) != maxGaps {
 		t.Fatalf("message of %d bytes: %v", len(message), err)
+	}
+}
+
+// An acknowledgement can arrive while a step writes to the queue, and two can
+// take effect in one step: the next batch still starts after every record
+// acknowledged, each acknowledgement counts once, and no record is skipped.
+func TestAcknowledgementsArrivingWhileAStepWrites(t *testing.T) {
+	r := newRecords(t.TempDir())
+	var out sent
+	whileWriting := false
+	r.free = func(string) (int64, error) {
+		if whileWriting && len(out) > 0 {
+			r.Acknowledge(out[len(out)-1].ReportID)
+		}
+		return 1 << 40, nil
+	}
+	made := 0
+	// Each round makes ten records, then steps with the batch waiting
+	// acknowledged as the step writes ('w'), before it ('b'), or not ('-').
+	for _, when := range "-wbw-wwb-bw" {
+		var lines []accesslog.Line
+		for range 10 {
+			lines = append(lines, lineAt(made, fmt.Sprintf("203.0.113.1:%d", 1000+made), false))
+			made++
+		}
+		r.Lines(lines)
+		if when == 'b' {
+			r.Acknowledge(out[len(out)-1].ReportID)
+		}
+		whileWriting = when == 'w'
+		r.step(out.publish)
+		whileWriting = false
+		if s := r.spool; s.saved.Head < 0 || s.saved.Head > s.size {
+			t.Fatalf("queue of %d bytes starts at %d", s.size, s.saved.Head)
+		}
+	}
+	for range 10 {
+		r.Acknowledge(out[len(out)-1].ReportID)
+		r.step(out.publish)
+	}
+	got := map[string]bool{}
+	for _, report := range out {
+		records, gaps := decode(t, report)
+		if gaps != nil {
+			t.Fatalf("gaps %v", gaps)
+		}
+		for _, rec := range records {
+			got[rec["source"].(string)] = true
+		}
+	}
+	for i := range made {
+		if source := fmt.Sprintf("203.0.113.1:%d", 1000+i); !got[source] {
+			t.Fatalf("record %s never sent", source)
+		}
+	}
+	if s := r.spool; s.queued() != 0 || r.pending != nil {
+		t.Fatalf("%d bytes still queued", s.queued())
 	}
 }

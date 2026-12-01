@@ -167,10 +167,11 @@ func (s *spool) append(data []byte) error {
 	return nil
 }
 
-// scan passes each line from the queue's start, without its newline, until
-// take returns false, and returns how many bytes the lines it passed fill.
-func (s *spool) scan(take func(line []byte) bool) (int64, error) {
-	r := bufio.NewReaderSize(io.NewSectionReader(s.file, s.saved.Head, s.queued()), 64<<10)
+// scan passes each line from skip bytes past the queue's start, without its
+// newline, until take returns false, and returns how many bytes the lines it
+// passed fill.
+func (s *spool) scan(skip int64, take func(line []byte) bool) (int64, error) {
+	r := bufio.NewReaderSize(io.NewSectionReader(s.file, s.saved.Head+skip, s.queued()-skip), 64<<10)
 	var read int64
 	for {
 		line, err := r.ReadBytes('\n')
@@ -187,12 +188,12 @@ func (s *spool) scan(take func(line []byte) bool) (int64, error) {
 	}
 }
 
-// read returns up to n records from the queue's start, as they were written,
-// and how many bytes they fill. A line that is not a JSON object, which only
-// a damaged disk writes, is passed over.
-func (s *spool) read(n int) ([]json.RawMessage, int64, error) {
+// read returns up to n records from skip bytes past the queue's start, as
+// they were written, and how many bytes they fill. A line that is not a JSON
+// object, which only a damaged disk writes, is passed over.
+func (s *spool) read(skip int64, n int) ([]json.RawMessage, int64, error) {
 	records := make([]json.RawMessage, 0, min(n, 64))
-	size, err := s.scan(func(line []byte) bool {
+	size, err := s.scan(skip, func(line []byte) bool {
 		if bytes.HasPrefix(line, []byte("{")) && json.Valid(line) {
 			records = append(records, line)
 		}
@@ -205,7 +206,7 @@ func (s *spool) read(n int) ([]json.RawMessage, int64, error) {
 // gap.
 func (s *spool) drop(size int64) (gap, error) {
 	g := gap{Reason: backlogFull}
-	dropped, err := s.scan(func(line []byte) bool {
+	dropped, err := s.scan(0, func(line []byte) bool {
 		var r struct {
 			At string `json:"at"`
 		}
