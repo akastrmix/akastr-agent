@@ -1,6 +1,7 @@
 package connectionrecords
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -256,11 +257,109 @@ func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 	}
 }
 
-// Past its limit the queue drops its oldest records, the batch waiting among
-// them; with the disk nearly full nothing more is written. Either way what is
-// lost is a gap from the first record's time to the last, with how many.
+// Past its limit the file drops the older half of the queue, the batch
+// waiting among it, so that the rest can move to the front: the file, all the
+// disk the queue takes, never grows past the limit. With the disk nearly full
+// nothing more is written. Either way what is lost is a gap with how many,
+// from the earliest time of the records to the latest, an end record's time
+// being when its connection ended.
 func TestFullQueueDropsRecordsIntoAGap(t *testing.T) {
-	r := newRecords(t.TempDir())
+	dir := t.TempDir()
+	r := newRecords(dir)
+	var out sent
+	write := func(from, n int) {
+		var lines []accesslog.Line
+		for i := range n {
+			lines = append(lines, lineAt(from+i, fmt.Sprintf("203.0.113.1:%d", 1000+from+i), false))
+		}
+		r.Lines(lines)
+		r.step(out.publish)
+		if info, err := os.Stat(filepath.Join(dir, queueFile)); err != nil || info.Size() > r.spool.limit {
+			t.Fatalf("queue file of %d bytes: %v", info.Size(), err)
+		}
+	}
+	write(0, 10)
+	r.spool.limit = r.spool.size * 2
+	write(10, 10)
+	// One more goes past the limit: eleven go, so that the nine left fit
+	// before them.
+	write(20, 1)
+	if records, _ := decode(t, out[0]); len(records) != 10 || len(out) != 3 || out[1].ReportID != out[0].ReportID {
+		t.Fatalf("%d reports", len(out))
+	}
+	records, gaps := decode(t, out[2])
+	want := []gap{{StartedAt: "2026-10-26T12:15:07.123456Z", EndedAt: "2026-10-26T12:15:17.123456Z", Reason: backlogFull, Lost: 11}}
+	if len(records) != 10 || records[0]["source"] != "203.0.113.1:1011" || !reflect.DeepEqual(gaps, want) {
+		t.Fatalf("%d records from %v, gaps %v", len(records), records[0]["source"], gaps)
+	}
+	// The batch dropped from is gone: its acknowledgement settles nothing.
+	if ok, _ := r.Acknowledge(out[0].ReportID); ok {
+		t.Fatal("a dropped batch was settled")
+	}
+	r.Acknowledge(out[2].ReportID)
+	r.spool.free = func(string) (int64, error) { return minFree + 100, nil }
+	r.Ended(ledger.Ended{Line: lineAt(29, "203.0.113.1:1029", false), At: written.Add(6 * time.Hour), Up: 1, Down: 1, Requests: 1})
+	write(30, 3)
+	records, gaps = decode(t, out[3])
+	want = []gap{{StartedAt: "2026-10-26T12:15:37.123456Z", EndedAt: "2026-10-26T18:15:07.123456Z", Reason: backlogFull, Lost: 4}}
+	if len(out) != 4 || len(records) != 0 || !reflect.DeepEqual(gaps, want) {
+		t.Fatalf("with the disk full %d records, gaps %v", len(records), gaps)
+	}
+}
+
+// files returns what a directory holds.
+func files(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, entry := range entries {
+		if out[entry.Name()], err = os.ReadFile(filepath.Join(dir, entry.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+// An update replaces the process at any point. When it dies just before a
+// step writes, after dropping the oldest records to make room, the next
+// process finds their gap.
+func TestDyingAfterADropKeepsItsGap(t *testing.T) {
+	dir := t.TempDir()
+	r := newRecords(dir)
+	var out sent
+	r.Ended(ledger.Ended{Line: lineAt(0, "203.0.113.1:1000", false), At: written.Add(time.Hour), Up: 1, Down: 1, Requests: 1})
+	var lines []accesslog.Line
+	for i := 1; i < 10; i++ {
+		lines = append(lines, lineAt(i, fmt.Sprintf("203.0.113.1:%d", 1000+i), false))
+	}
+	r.Lines(lines)
+	r.step(out.publish)
+	r.spool.limit = r.spool.size
+	var before map[string][]byte
+	r.spool.free = func(string) (int64, error) { before = files(t, dir); return 1 << 40, nil }
+	r.Lines([]accesslog.Line{lineAt(10, "203.0.113.1:1010", false)})
+	r.step(out.publish)
+	died := t.TempDir()
+	for name, data := range before {
+		os.WriteFile(filepath.Join(died, name), data, 0o600)
+	}
+	next := newRecords(died)
+	next.step(out.publish)
+	records, gaps := decode(t, out[len(out)-1])
+	want := []gap{{StartedAt: "2026-10-26T12:15:08.123456Z", EndedAt: "2026-10-26T13:15:07.123456Z", Reason: backlogFull, Lost: 5}}
+	if sources(records) != "203.0.113.1:1005 203.0.113.1:1006 203.0.113.1:1007 203.0.113.1:1008 203.0.113.1:1009" || !reflect.DeepEqual(gaps, want) {
+		t.Fatalf("after dying before the write %v, gaps %v", sources(records), gaps)
+	}
+}
+
+// When the process dies just after a step writes into a queue it emptied,
+// before saving, the next sends what was written.
+func TestDyingAfterAWriteIntoAnEmptiedQueueSkipsNothing(t *testing.T) {
+	dir := t.TempDir()
+	r := newRecords(dir)
 	var out sent
 	write := func(from, n int) {
 		var lines []accesslog.Line
@@ -270,30 +369,50 @@ func TestFullQueueDropsRecordsIntoAGap(t *testing.T) {
 		r.Lines(lines)
 		r.step(out.publish)
 	}
+	// Two batches, the first acknowledged while the second waited on disk:
+	// the queue's saved start is past the first. The second is acknowledged
+	// as more is made.
 	write(0, 10)
-	r.spool.limit = r.spool.size * 2
-	write(10, 10)
-	// One more goes past the limit: the oldest tenth of it goes, two records.
-	write(20, 1)
-	if records, _ := decode(t, out[0]); len(records) != 10 || len(out) != 3 || out[1].ReportID != out[0].ReportID {
-		t.Fatalf("%d reports", len(out))
+	write(10, 20)
+	r.Acknowledge(out[len(out)-1].ReportID)
+	r.step(out.publish)
+	r.Acknowledge(out[len(out)-1].ReportID)
+	var saved []byte
+	r.spool.free = func(string) (int64, error) {
+		saved, _ = os.ReadFile(filepath.Join(dir, stateFile))
+		return 1 << 40, nil
 	}
-	records, gaps := decode(t, out[2])
-	want := []gap{{StartedAt: "2026-10-26T12:15:07.123456Z", EndedAt: "2026-10-26T12:15:08.123456Z", Reason: backlogFull, Lost: 2}}
-	if len(records) != 19 || records[0]["source"] != "203.0.113.1:1002" || !reflect.DeepEqual(gaps, want) {
-		t.Fatalf("%d records from %v, gaps %v", len(records), records[0]["source"], gaps)
+	write(30, 20)
+	r.spool.close()
+	os.WriteFile(filepath.Join(dir, stateFile), saved, 0o600)
+	next := newRecords(dir)
+	next.step(out.publish)
+	if records, _ := decode(t, out[len(out)-1]); len(records) != 20 || records[0]["source"] != "203.0.113.1:1030" {
+		t.Fatalf("after dying after the write %d records from %v", len(records), records[0]["source"])
 	}
-	// The batch dropped from is gone: its acknowledgement settles nothing.
-	if ok, _ := r.Acknowledge(out[0].ReportID); ok {
-		t.Fatal("a dropped batch was settled")
+}
+
+// A restart after a long stop can read back more of the log at once than the
+// records kept in memory while the queue cannot open: all are queued.
+func TestLongReadBackIsQueuedWhole(t *testing.T) {
+	dir := t.TempDir()
+	r := newRecords(dir)
+	var out sent
+	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false)})
+	r.step(out.publish)
+	r.Acknowledge(out[0].ReportID)
+	r.step(out.publish)
+	r.spool.close()
+	r = newRecords(dir)
+	lines := []accesslog.Line{lineAt(0, "203.0.113.1:1", true)}
+	for i := range maxBuffered + 5000 {
+		lines = append(lines, lineAt(1, fmt.Sprintf("203.0.%d.%d:1000", 1+i/250, 1+i%250), true))
 	}
-	r.Acknowledge(out[2].ReportID)
-	r.spool.free = func(string) (int64, error) { return minFree + 100, nil }
-	write(30, 3)
-	records, gaps = decode(t, out[3])
-	want = []gap{{StartedAt: "2026-10-26T12:15:37.123456Z", EndedAt: "2026-10-26T12:15:39.123456Z", Reason: backlogFull, Lost: 3}}
-	if len(out) != 4 || len(records) != 0 || !reflect.DeepEqual(gaps, want) {
-		t.Fatalf("with the disk full %d records, gaps %v", len(records), gaps)
+	r.Lines(lines)
+	r.step(out.publish)
+	queue, err := os.ReadFile(filepath.Join(dir, queueFile))
+	if _, gaps := decode(t, out[len(out)-1]); err != nil || bytes.Count(queue, []byte("\n")) != len(lines) || gaps != nil {
+		t.Fatalf("%d of %d records queued, gaps %v: %v", bytes.Count(queue, []byte("\n")), len(lines), gaps, err)
 	}
 }
 

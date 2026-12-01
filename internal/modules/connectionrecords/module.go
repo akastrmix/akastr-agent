@@ -6,9 +6,9 @@
 //
 // Records wait on disk until Cloud acknowledges them (see spool), so neither
 // a restart nor a long time without Cloud loses them. What is lost all the
-// same is reported as a gap: records dropped as the oldest when the queue is
-// full, or as the newest when the disk is nearly so, and log lines a restart
-// could not read back. On opening the log, its lines from the last one
+// same is reported as a gap: the older half of the records dropped when the
+// queue is full, the newest when the disk is nearly so, and log lines a
+// restart could not read back. On opening the log, its lines from the last one
 // queued on are recorded again, so the requests made while the Agent was
 // stopped or replaced are not lost either. Connections open across a restart
 // end with no record (see ledger).
@@ -42,8 +42,8 @@ const (
 	maxBatch      = 1000
 	// maxGaps go in one batch; beyond them a gap extends the last of its kind.
 	maxGaps = 100
-	// Records waiting to be written while the disk refuses them: about two
-	// hours of the busiest node.
+	// Records waiting in memory while the queue cannot open: about two hours
+	// of the busiest node.
 	maxBuffered = 20000
 	// Bounds a record so that a full batch fits one protocol message; Xray
 	// configurations name outbounds briefly.
@@ -95,6 +95,21 @@ type ending struct {
 	Requests int    `json:"requests"`
 }
 
+// times are those of a record: an end record has both.
+type times struct {
+	At      string `json:"at"`
+	EndedAt string `json:"ended_at"`
+}
+
+// gapTime is when a start record's request was made, or an end record's
+// connection ended: the time a gap for the record covers.
+func (t times) gapTime() string {
+	if t.EndedAt != "" {
+		return t.EndedAt
+	}
+	return t.At
+}
+
 // gap is a stretch of time whose records are known to be incomplete: records
 // dropped, from the first of their times to the last, and how many; or log
 // lines not read, from the last line queued to the first read after.
@@ -136,8 +151,11 @@ type Records struct {
 	free                    func(string) (int64, error)
 
 	mu sync.Mutex
-	// buffer holds the records made since the last flush.
-	buffer []record
+	// buffer holds the records made since the last flush. While the queue
+	// cannot open, only the newest maxBuffered stay; otherwise all do, as a
+	// restart may read back more of the log at once.
+	buffer   []record
+	unqueued bool
 	// seen is the time of the latest line taken in: a line read on opening
 	// the log is new from it on.
 	seen time.Time
@@ -233,9 +251,9 @@ func (r *Records) add(line accesslog.Line, end *ending) {
 	source := netip.AddrPortFrom(line.Conn.Remote.Addr().WithZone(""), line.Conn.Remote.Port())
 	r.buffer = append(r.buffer, record{At: format(line.Written), Email: line.Email, Source: source.String(),
 		Network: line.Dest.Network, Host: line.Dest.Host, Port: line.Dest.Port, Outbound: line.Outbound, Blocked: line.Blocked, ending: end})
-	if len(r.buffer) > maxBuffered {
-		// The disk is not taking them. Dropping a tenth at once keeps a flood
-		// from copying the buffer on every line.
+	if r.unqueued && len(r.buffer) > maxBuffered {
+		// Dropping a tenth at once keeps a flood from copying the buffer on
+		// every line.
 		drop := len(r.buffer) - maxBuffered*9/10
 		r.addGap(lost(r.buffer[:drop]))
 		r.buffer = append(r.buffer[:0], r.buffer[drop:]...)
@@ -248,7 +266,11 @@ func (r *Records) add(line accesslog.Line, end *ending) {
 func lost(records []record) gap {
 	g := gap{Reason: backlogFull, Lost: len(records)}
 	for _, rec := range records {
-		g.widen(rec.At, rec.At)
+		t := times{At: rec.At}
+		if rec.ending != nil {
+			t.EndedAt = rec.EndedAt
+		}
+		g.widen(t.gapTime(), t.gapTime())
 	}
 	return g
 }
@@ -299,6 +321,9 @@ func (r *Records) Run(ctx context.Context, publish module.Publish) error {
 func (r *Records) step(publish module.Publish) {
 	if r.spool == nil {
 		s, err := openSpool(r.dir, r.saved, r.limit, r.free)
+		r.mu.Lock()
+		r.unqueued = err != nil
+		r.mu.Unlock()
 		if err != nil {
 			if !r.openFailed {
 				slog.Warn("connection records queue unavailable; retrying", "error", err.Error())
@@ -322,41 +347,18 @@ func (r *Records) flush() {
 	records, seen := r.buffer, r.seen
 	r.acked, r.buffer = 0, nil
 	r.mu.Unlock()
+	s.saved.Head += acked
 	changed := acked > 0
-	if acked > 0 {
-		if err := s.ack(acked); err != nil {
-			slog.Warn("connection records queue not shortened", "error", err.Error())
-		}
+	var data bytes.Buffer
+	encoder := json.NewEncoder(&data)
+	for _, rec := range records {
+		_ = encoder.Encode(rec)
+	}
+	if err := r.makeRoom(int64(data.Len())); err != nil {
+		slog.Warn("connection records queue not compacted", "error", err.Error())
 	}
 	if len(records) > 0 {
 		changed = true
-		var data bytes.Buffer
-		encoder := json.NewEncoder(&data)
-		for _, rec := range records {
-			_ = encoder.Encode(rec)
-		}
-		if over := s.queued() + int64(data.Len()) - s.limit; over > 0 {
-			// The oldest go, and the batch waiting is among them. What was
-			// acknowledged since the flush began leaves first.
-			r.mu.Lock()
-			late := r.acked
-			r.pending, r.pendingSize, r.pendingGaps, r.acked = nil, 0, 0, 0
-			r.mu.Unlock()
-			if late > 0 {
-				if err := s.ack(late); err != nil {
-					slog.Warn("connection records queue not shortened", "error", err.Error())
-				}
-			}
-			g, err := s.drop(max(over, s.limit/10))
-			if err != nil {
-				slog.Warn("connection records queue not shortened", "error", err.Error())
-			}
-			if g.Lost > 0 {
-				r.mu.Lock()
-				r.addGap(g)
-				r.mu.Unlock()
-			}
-		}
 		err := s.append(data.Bytes())
 		if err != nil {
 			if !r.writeFailed {
@@ -381,6 +383,43 @@ func (r *Records) flush() {
 			slog.Warn("connection records state not saved", "error", err.Error())
 		}
 	}
+}
+
+// makeRoom gives back the space of what left the queue once it is more than
+// the queue, and when need more bytes do not fit all the same, first drops
+// the oldest records.
+func (r *Records) makeRoom(need int64) error {
+	s := r.spool
+	if !s.fits(need) {
+		if err := r.dropOldest(need); err != nil {
+			return err
+		}
+	}
+	if s.compactable() {
+		return s.compact()
+	}
+	return nil
+}
+
+// dropOldest drops the oldest records, the batch waiting among them, and
+// saves their gap with the queue's new start, before their space is given
+// back. What was acknowledged since the flush began leaves first.
+func (r *Records) dropOldest(need int64) error {
+	s := r.spool
+	r.mu.Lock()
+	late := r.acked
+	r.pending, r.pendingSize, r.pendingGaps, r.acked = nil, 0, 0, 0
+	r.mu.Unlock()
+	s.saved.Head += late
+	g, err := s.drop(need)
+	if err != nil || g.Lost == 0 {
+		return err
+	}
+	r.mu.Lock()
+	r.addGap(g)
+	s.saved.Gaps, r.gapsChanged = append([]gap(nil), r.gaps...), false
+	r.mu.Unlock()
+	return s.save()
 }
 
 // send sends the waiting batch again, or the next one from the queue with the

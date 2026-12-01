@@ -10,22 +10,23 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/akastrmix/akastr-agent/internal/layout"
 	"github.com/akastrmix/akastr-agent/internal/state"
 )
 
 const (
 	queueFile = "queue.jsonl"
 	stateFile = "state.json"
-	// compactFile is the queue being rewritten without what Cloud has.
-	compactFile = ".queue.jsonl.new"
-	// maxQueued bounds the records waiting on disk: days of the busiest node.
+	// maxQueued bounds the queue file, which is all the disk the queue
+	// takes: days of the busiest node.
 	maxQueued = 200 << 20
 	// minFree is left to Xray, 3x-ui and the rest of the node.
 	minFree = 1 << 30
 )
 
-var errLowSpace = errors.New("less than 1 GiB free on the file system")
+var (
+	errLowSpace  = errors.New("less than 1 GiB free on the file system")
+	errQueueFull = errors.New("queue full")
+)
 
 // saved is state.json.
 type saved struct {
@@ -41,18 +42,24 @@ type saved struct {
 // spool is the queue of records waiting for Cloud on disk: queue.jsonl holds
 // one record a line in the order they were made, and state.json where the
 // queue starts in it, the last line queued and the gaps. A record leaves only
-// once Cloud acknowledges its batch, or is dropped as the oldest when the
-// queue would grow past its limit. Each write is synced before it counts, and
-// state.json is written after what it describes, so a crash at any point
-// loses no record that counted, at worst sending some again, which Cloud
-// keeps once. Only the goroutine that sends uses it.
+// once Cloud acknowledges its batch, or is dropped as one of the oldest when
+// the file would grow past its limit. The space before the start is given
+// back by moving the queue to the front of the same file, so the file is all
+// the disk the queue takes.
+//
+// Writes are ordered so that a crash at any point leaves what was there
+// before or what is there after: each write is synced before it counts,
+// state.json is saved after the records it describes and before the records
+// it no longer counts are written over, and the gap of a drop is saved with
+// it. A crash at worst sends again records Cloud has, which it keeps once.
+// Only the goroutine that sends uses it.
 type spool struct {
 	dir   string
 	file  *os.File
 	size  int64
 	saved saved
 	state *state.JSONFile
-	// limit bounds the queue, and free tells the space left on its file
+	// limit bounds the file, and free tells the space left on its file
 	// system.
 	limit int64
 	free  func(dir string) (int64, error)
@@ -66,7 +73,9 @@ func openSpool(dir string, from saved, limit int64, free func(string) (int64, er
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.Remove(filepath.Join(dir, compactFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// v1.31.0 rewrote the queue through this file, which a crash could leave.
+	// Remove once every node with connection records has run v1.31.1.
+	if err := os.Remove(filepath.Join(dir, ".queue.jsonl.new")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	file, err := os.OpenFile(filepath.Join(dir, queueFile), os.O_RDWR|os.O_CREATE, 0o600)
@@ -82,7 +91,9 @@ func openSpool(dir string, from saved, limit int64, free func(string) (int64, er
 }
 
 // recover drops a line a crash left half written, which never counted, and
-// starts the queue over when its saved start is not the start of a line.
+// starts the queue over when its saved start is not the start of a line. A
+// start past the end, which a crash during a compaction leaves, is saved as
+// zero at once: kept on disk, it would land among the records written next.
 func (s *spool) recover() error {
 	if err := s.file.Chmod(0o600); err != nil {
 		return err
@@ -103,6 +114,7 @@ func (s *spool) recover() error {
 	s.size = end
 	if head := s.saved.Head; head < 0 || head > end || (head > 0 && !lineStart(s.file, head)) {
 		s.saved.Head = 0
+		return s.save()
 	}
 	return nil
 }
@@ -145,9 +157,13 @@ func (s *spool) save() error { return s.state.Save(s.saved) }
 // queued is how much of the file is waiting.
 func (s *spool) queued() int64 { return s.size - s.saved.Head }
 
-// append adds encoded lines to the queue, unless that would leave less than
-// minFree on the file system: writing stops before the node's disk fills.
+// append adds encoded lines to the queue, unless the file would grow past its
+// limit or the file system be left with less than minFree: writing stops
+// before the node's disk fills.
 func (s *spool) append(data []byte) error {
+	if s.size+int64(len(data)) > s.limit {
+		return errQueueFull
+	}
 	free, err := s.free(s.dir)
 	if err != nil {
 		return err
@@ -202,82 +218,63 @@ func (s *spool) read(skip int64, n int) ([]json.RawMessage, int64, error) {
 	return records, size, err
 }
 
-// drop removes at least size bytes of the oldest records and returns their
-// gap.
-func (s *spool) drop(size int64) (gap, error) {
+// fits reports whether need more bytes fit the file as it is or once
+// compacted.
+func (s *spool) fits(need int64) bool {
+	return s.size+need <= s.limit || (s.compactable() && s.queued()+need <= s.limit)
+}
+
+// drop moves the queue's start past the oldest records until the queue is
+// shorter than what is before it, so that it can be compacted, and need more
+// bytes then fit; it returns their gap. Nothing is written: the caller saves
+// the gap with the new start before the compaction gives their space back.
+func (s *spool) drop(need int64) (gap, error) {
 	g := gap{Reason: backlogFull}
+	head := s.saved.Head
 	dropped, err := s.scan(0, func(line []byte) bool {
-		var r struct {
-			At string `json:"at"`
-		}
-		if json.Unmarshal(line, &r) == nil && r.At != "" {
-			g.widen(r.At, r.At)
+		var t times
+		if json.Unmarshal(line, &t) == nil && t.At != "" {
+			g.widen(t.gapTime(), t.gapTime())
 		}
 		g.Lost++
-		size -= int64(len(line)) + 1
-		return size > 0
+		head += int64(len(line)) + 1
+		left := s.size - head
+		return head <= left || left+need > s.limit
 	})
 	if err != nil {
 		return gap{}, err
 	}
 	s.saved.Head += dropped
-	return g, s.shrink()
+	return g, nil
 }
 
-// ack removes the size bytes at the queue's start that Cloud acknowledged.
-func (s *spool) ack(size int64) error {
-	s.saved.Head += size
-	return s.shrink()
-}
+// compactable reports whether the queue is shorter than what is before it,
+// which is when compact gives that space back.
+func (s *spool) compactable() bool { return s.saved.Head > s.queued() }
 
-// shrink gives back the space before the queue's start once it is the whole
-// file, or half of it: each byte is copied a bounded number of times however
-// the queue grows and drains. The head is saved with the rest of the state
-// after, but for a compaction (see compact).
-func (s *spool) shrink() error {
-	switch {
-	case s.saved.Head == s.size:
-		// A crash before the head is saved finds it past the end, and starts
-		// over at zero.
-		if err := s.file.Truncate(0); err != nil {
+// compact moves the queue to the front of its file and cuts off the rest. As
+// the queue is shorter than what is before it, the copy never writes over a
+// record not copied yet, and the start saved before it is past the end of the
+// cut file, which recover reads as zero: a crash at any point loses nothing.
+func (s *spool) compact() error {
+	head, n := s.saved.Head, s.queued()
+	if n > 0 {
+		if err := s.save(); err != nil {
 			return err
 		}
-		s.size, s.saved.Head = 0, 0
-	case s.saved.Head*2 >= s.size:
-		return s.compact()
-	}
-	return nil
-}
-
-// compact rewrites the queue without what is before its start. The start is
-// saved as zero before the new file takes the old one's place: a crash in
-// between sends again what Cloud has, never skips what it has not.
-func (s *spool) compact() error {
-	path := filepath.Join(s.dir, compactFile)
-	out, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	head := s.saved.Head
-	_, err = io.Copy(out, io.NewSectionReader(s.file, head, s.size-head))
-	if err == nil {
-		err = out.Sync()
-	}
-	if err == nil {
-		s.saved.Head = 0
-		if err = s.save(); err != nil {
-			s.saved.Head = head
+		if _, err := io.Copy(io.NewOffsetWriter(s.file, 0), io.NewSectionReader(s.file, head, n)); err != nil {
+			return err
+		}
+		if err := s.file.Sync(); err != nil {
+			return err
 		}
 	}
-	if err == nil {
-		err = os.Rename(path, filepath.Join(s.dir, queueFile))
-	}
-	if err != nil {
-		out.Close()
-		os.Remove(path)
+	if err := s.file.Truncate(n); err != nil {
 		return err
 	}
-	s.file.Close()
-	s.file, s.size = out, s.size-head
-	return layout.SyncDirectory(s.dir)
+	s.size, s.saved.Head = n, 0
+	if err := s.file.Sync(); err != nil {
+		return err
+	}
+	return s.save()
 }
