@@ -47,7 +47,7 @@ type versions struct {
 // New sends node.software every five minutes and when a session becomes
 // ready; xui says whether the node runs the xui module.
 func New(paths layout.Layout, xui bool) *module.Latest {
-	r := &reader{paths: paths, xui: xui, proc: "/proc", run: run}
+	r := &reader{paths: paths, xui: xui}
 	return module.NewLatest(Kind, interval, r.read)
 }
 
@@ -56,8 +56,6 @@ func New(paths layout.Layout, xui bool) *module.Latest {
 type reader struct {
 	paths layout.Layout
 	xui   bool
-	proc  string
-	run   func(ctx context.Context, binary string, args ...string) (string, error)
 
 	pid         string
 	panel, xray *string
@@ -75,7 +73,7 @@ func (r *reader) read(ctx context.Context) ([]byte, error) {
 
 func (r *reader) versions(ctx context.Context) *versions {
 	found := &versions{TestedPanel: panel.TestedVersion, TestedXray: xray.TestedVersion}
-	running, err := process.Find(r.proc)
+	running, err := process.Find("/proc")
 	if err != nil {
 		return found
 	}
@@ -105,7 +103,7 @@ func (r *reader) version(ctx context.Context, binary func() (string, error), par
 	if err != nil {
 		return nil, err
 	}
-	output, err := r.run(ctx, path, args...)
+	output, err := run(ctx, path, args...)
 	if err != nil {
 		return nil, err
 	}

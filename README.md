@@ -29,7 +29,7 @@ AkastrCloud 持有所有持久业务决策（Telegram 通知与权限、ChangeIP
 ## 代码结构与联动点
 
 ```text
-cmd/akastr-agent/       CLI 入口（run、prepare、install、version）
+cmd/akastr-agent/       CLI 入口（run、prepare、install、uninstall、version）
 internal/app/           唯一模块清单、依赖校验与装配入口（modules.go）
 internal/modules/*      每个功能模块一个自包含目录
 internal/               共用底座（主要包，完整职责见架构说明第 4 节）：

@@ -132,16 +132,32 @@ func (m *Model) RemoveStaleAssets(paths layout.Layout) error {
 	return ipqualityrunner.RemoveStaleScripts(paths.Root, m.modules.runner != nil)
 }
 
-// RemoveLeftovers runs once the cleanup of everything a module can leave
-// outside the process. Uninstalling runs it after the service has stopped; a
-// module that leaves such state adds its cleanup here as well as in build.
+// leftover is the cleanup of what a module leaves outside the process, and
+// whether this deployment runs it.
+type leftover struct {
+	run   bool
+	clean *module.Cleanup
+}
+
+// leftovers is the one list of modules that leave state outside the process: a
+// deployment cleans up after the ones it has off, uninstalling after all of
+// them. sweeper stops the diagnostics units an earlier process left; it runs
+// even with diagnostics on, which waits for it.
+func (m modules) leftovers(paths layout.Layout, sweeper *module.Cleanup) []leftover {
+	return []leftover{
+		{m.rateLimit == nil, ratelimit.Leftovers()},
+		{m.records == nil, connectionrecords.Leftovers(paths.StateDir)},
+		{m.firewall == nil, firewall.Leftovers(paths.StateDir)},
+		{true, sweeper},
+	}
+}
+
+// RemoveLeftovers runs every module's cleanup once. Uninstalling runs it after
+// the service has stopped.
 func RemoveLeftovers(ctx context.Context, paths layout.Layout) error {
 	var failed []error
-	for _, cleanup := range []*module.Cleanup{
-		ratelimit.Leftovers(), connectionrecords.Leftovers(paths.StateDir),
-		firewall.Leftovers(paths.StateDir), diagnostics.NewSweeper(),
-	} {
-		if err := cleanup.Once(ctx); err != nil {
+	for _, item := range (modules{}).leftovers(paths, diagnostics.NewSweeper()) {
+		if err := item.clean.Once(ctx); err != nil {
 			failed = append(failed, err)
 		}
 	}
@@ -190,12 +206,6 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 			runtime.workers = append(runtime.workers, limiter)
 		}
 	}
-	if m.rateLimit == nil {
-		runtime.workers = append(runtime.workers, ratelimit.Leftovers())
-	}
-	if m.records == nil {
-		runtime.workers = append(runtime.workers, connectionrecords.Leftovers(paths.StateDir))
-	}
 	if m.firewall != nil {
 		filter, err := firewall.New(paths.StateDir, m.controlEndpoint)
 		if err != nil {
@@ -208,15 +218,17 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 			panelPort = m.xui.PanelPort()
 		}
 		runtime.reporters = append(runtime.reporters, firewall.NewStatus(filter, panelPort))
-	} else {
-		runtime.workers = append(runtime.workers, firewall.Leftovers(paths.StateDir))
 	}
 	if m.metrics != nil {
 		runtime.reporters = append(runtime.reporters, metrics.New())
 	}
 	runtime.reporters = append(runtime.reporters, software.New(paths, m.xui != nil))
 	sweeper := diagnostics.NewSweeper()
-	runtime.workers = append(runtime.workers, sweeper)
+	for _, item := range m.leftovers(paths, sweeper) {
+		if item.run {
+			runtime.workers = append(runtime.workers, item.clean)
+		}
+	}
 	if m.diagnostics != nil {
 		runtime.addQueries(diagnostics.New(sweeper.Done()))
 	}

@@ -39,7 +39,7 @@ WSS 的拨号、认证与试运行提交共用 30 秒建立窗口；会话中每
 ## 4. 包职责
 
 - `internal/config`：严格读取节点配置的外层；各模块的配置段由模块自己校验。
-- `internal/module`：模块接入的五种形态——不可重复的一次性任务（`Commands`）、Cloud 下发并可反复应用的目标状态（`Desired`）、节点主动上报的事实（`Reporter`）、跟随本机变化的常驻工作（`Worker`）、一问一答且不保存任何东西的查询（`Queries`，只用于重做无副作用的工作；回答随会话丢失就重新问）。另有模块共用的现成实现：`Latest` 是只报最新一份的上报器（启动时、每个周期和每次连接就绪各采样一次，未确认的报告遇到不同内容就被替换、不排队），`xui` 快照、防火墙状态与监控都用它；`Cleanup` 是启动时清理上一个进程残留的常驻 worker（失败按间隔重试，成功后空等到进程结束），限速、防火墙与诊断都用它。
+- `internal/module`：模块接入的五种形态——不可重复的一次性任务（`Commands`）、Cloud 下发并可反复应用的目标状态（`Desired`）、节点主动上报的事实（`Reporter`）、跟随本机变化的常驻工作（`Worker`）、一问一答且不保存任何东西的查询（`Queries`，只用于重做无副作用的工作；回答随会话丢失就重新问）。另有模块共用的现成实现：`Latest` 是只报最新一份的上报器（启动时、每个周期和每次连接就绪各采样一次，未确认的报告遇到不同内容就被替换、不排队），`xui` 快照、防火墙状态与监控都用它；`Cleanup` 是启动时清理上一个进程残留的常驻 worker（失败按间隔重试，成功后空等到进程结束），限速、连接记录、防火墙与诊断都用它，它们登记在 `internal/app/modules.go` 的同一份残留清单里：部署为关掉的模块运行对应一项，卸载时全部运行一次。
 - `internal/modules/*`：每个模块一个目录，放齐它的全部代码：配置段、命令、目标、上报与回执、它在 Root/StateDir 下的文件，以及只供它使用的执行方式（子包）；`internal/app/modules.go` 是唯一列出全部模块并连接依赖的地方。
 - `internal/layout`：固定的磁盘布局——A/B 两个 slot、`current` 原子切换、安装/更新共用的锁，以及交给模块的 Root 与 StateDir；不认识任何模块的文件。
 - `internal/state`：带 schema 标记的原子 JSON 状态持久化。
@@ -59,6 +59,7 @@ WSS 的拨号、认证与试运行提交共用 30 秒建立窗口；会话中每
 - `internal/netpolicy`：判断 IPv4/IPv6 地址是否为公网可达地址，`ipwatch`、IPQuality 脚本与协议校验共用；不认识任何模块。
 - `internal/modules/ratelimit`：按目标把指定用户的下载限速。按连接账本中的连接与 UDP 流，在默认路由网卡的 clsact egress 上加 flower 过滤，同一组共用一个 police；失败时撤掉自己的全部规则（宁可不限）。
 - `internal/modules/firewall`：把 Cloud 算好的入站筛选与端口转发目标渲染成一张 nftables 表 `inet akastr_firewall`（骨架与顺序在 Agent，Cloud 只给带类型的事实，见 [PROTOCOL.md](PROTOCOL.md#firewall)），规则经标准输入交给固定路径的 `nft`。改表前后各新开一条到控制地址的连接确认 Cloud 可达，装上后连不通就装回上一份，并记住这份目标不再重装；只有集合成员变化（域名解析结果、地址增减、转发增删改、默认路由换网卡）时在一个事务里替换成员，不换表也不探测。转发成员每次应用都先同步，不受“失败不再重装”卡住；转发改目标或删掉后，经 netlink 删掉还走旧目标的连接跟踪记录。连接跟踪上限与 IPv4 转发开关经一次性 root 单元调整（本模块仅有的高权限动作，程序与参数固定）。每分钟上报 `firewall.status`：实际模式、sshd 端口、监听端口、连接跟踪用量、命中记录、域名解析结果与本机其他表的名字。进程外留下的是这张表、调高的连接跟踪上限、打开的转发开关和 `StateDir/firewall/state.json`：正常停止、更新换进程和崩溃时都原样保留（Agent 每次发布和改配置都会重启，照限速“启动即清理”会让落地机每次发布都暴露、转发线路每次都断），新进程见表在就不动，机器重启后（转发开关随重启关闭）先开转发开关再按状态文件装回，控制连接等这一步做完才建立（模块实现 `module.Starter`）；模块关闭后，下一个进程按记录关回自己打开的转发开关、删表、清理转发的旧连接、删状态目录；卸载在删除程序前删表并关回自己打开的转发开关。转发开关只在状态文件记着“这次开机由本 Agent 打开”时才关，Docker 这类本来就开着转发的机器从不关。连接跟踪上限保留到机器重启（Cloud ADR 0109 接受的残留）。
+- `internal/modules/software`：唯一没有开关、每个 Agent 都发的上报 `node.software`（Cloud ADR 0118）：systemd unit 是否与本版本安装器写出的逐字相同，开了 `xui` 时 3x-ui 与 Xray 的实际版本及本 Agent 验证过的版本。版本按 Xray 进程读一次（换 Xray 或更新面板都会重启它），Xray 没在运行时报 null。
 - `internal/modules/metrics`：每分钟读一次 `/proc`、`/sys` 和 `/etc/os-release`，上报 `metrics.sample`（运行状态、带硬件设备的网卡的开机累计计数、基本信息）；`systemd-detect-virt` 每个进程只运行一次。上一份 CPU 读数只在内存里，流量增量由 Cloud 按开机编号求差，本机不存状态。
 - `internal/modules/ipqualityrunner/script`：用任务带来的 SOCKS5 登录执行 checksum 固定的 Bash 脚本；执行前后验证代理 IPv4，并有界解析输出。
 - `internal/identity`、`internal/protocol`、`internal/transport`：本地 Ed25519 身份和可重连的受控 WSS 通道。
@@ -67,7 +68,7 @@ WSS 的拨号、认证与试运行提交共用 30 秒建立窗口；会话中每
 - `internal/app`：解析启用的模块并组成运行时；连接层只收发消息，命令、上报与确认都交给对应模块。
 - `internal/daemon`：组织 WSS、更新循环、候选版本激活与退出；CLI 只负责参数和进程信号。
 
-新增能力：在 `internal/modules` 下新建模块目录，实现 `module.Commands`、`module.Desired`、`module.Reporter`、`module.Worker` 或 `module.Queries` 中合适的形态，在 `internal/app/modules.go` 加一个字段和它的解析、构建分支，并在 [PROTOCOL.md](PROTOCOL.md#节点配置与模块) 登记配置段以及它的命令类型、[目标格式](PROTOCOL.md#目标状态)、[上报 kind](PROTOCOL.md#上报与回执)或[查询消息](PROTOCOL.md#诊断)。连接层、更新与安装都不需要改。模块若在进程之外留下状态（例如限速的 tc 规则、防火墙规则），设计时就要说清这些状态在正常停止、更新换进程（不经停止）、崩溃、模块关闭和卸载时怎样处理：清理，或在 Cloud ADR 写明接受的残留；清理只动自己做了标记的部分。
+新增能力：在 `internal/modules` 下新建模块目录，实现 `module.Commands`、`module.Desired`、`module.Reporter`、`module.Worker` 或 `module.Queries` 中合适的形态，在 `internal/app/modules.go` 加一个字段和它的解析、构建分支，并在 [PROTOCOL.md](PROTOCOL.md#节点配置与模块) 登记配置段以及它的命令类型、[目标格式](PROTOCOL.md#目标状态)、[上报 kind](PROTOCOL.md#上报与回执)或[查询消息](PROTOCOL.md#诊断)。连接层、更新与安装都不需要改。模块若在进程之外留下状态（例如限速的 tc 规则、防火墙规则），设计时就要说清这些状态在正常停止、更新换进程（不经停止）、崩溃、模块关闭和卸载时怎样处理：清理，或在 Cloud ADR 写明接受的残留；清理只动自己做了标记的部分，并登记进 `modules.go` 的残留清单，模块关闭与卸载都由它执行。
 
 节点配置只放模块开关和很少变化的设置：配置一变，整个进程就经第 8 节的更新路径重启，新配置先校验，失败回到旧 slot。经常变化的业务数据（例如防火墙规则、xray 用户）不进节点配置，否则每次修改都会重启节点；Cloud 通过 WSS 以[目标状态](PROTOCOL.md#目标状态)下发，`Desired` 模块对比本机现状，只改有差别的部分。同一目标重复应用结果不变，所以断线后全量重发、定期纠正手工改动都是安全的；只有不可重复的动作才用 operation。
 
