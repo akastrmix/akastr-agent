@@ -35,6 +35,8 @@ type Layout struct {
 	Root         string
 	IdentityFile string
 	StateDir     string
+	// UnitFile is the systemd unit the installer writes; updates never touch it.
+	UnitFile string
 }
 
 func Default() Layout {
@@ -42,7 +44,44 @@ func Default() Layout {
 		Root:         "/usr/local/lib/akastr-agent",
 		IdentityFile: "/etc/akastr-agent/identity.json",
 		StateDir:     "/var/lib/akastr-agent",
+		UnitFile:     "/etc/systemd/system/akastr-agent.service",
 	}
+}
+
+// Unit is the systemd unit this release installs. A node reports whether its
+// UnitFile still matches it: only a reinstall rewrites the file.
+func (l Layout) Unit() string {
+	current := l.Current()
+	return fmt.Sprintf(`[Unit]
+Description=Akastr Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=%s run --config %s
+Restart=always
+RestartSec=5s
+TimeoutStartSec=45s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=%s %s
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target
+`, SlotBinary(current), SlotConfig(current), l.StateDir, l.Root)
 }
 
 func (l Layout) StateFile() string   { return filepath.Join(l.StateDir, "state.json") }

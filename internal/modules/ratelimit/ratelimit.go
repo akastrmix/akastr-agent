@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -250,6 +251,10 @@ func (l *Limiter) setCode(code string) {
 // node whose module is now off.
 func Leftovers() *module.Cleanup {
 	return module.NewCleanup("rate limit rules", leftoverRetry, func(ctx context.Context) error {
+		// Without tc no process could have added a rule.
+		if _, err := os.Stat(TCProgram); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		devs, err := links()
 		if err != nil {
 			return err

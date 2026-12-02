@@ -88,7 +88,7 @@ func Run(ctx context.Context, options Options) error {
 	}
 	updater.CheckSafe = runtime.UpdateSafe
 	removeStaleAssets := func() {
-		if err := app.RemoveStaleAssets(paths); err != nil {
+		if err := model.RemoveStaleAssets(paths); err != nil {
 			logger.Warn("stale module assets remain", "error", err.Error())
 		}
 	}
@@ -110,6 +110,9 @@ func Run(ctx context.Context, options Options) error {
 			}
 			close(committed)
 			logger.Info("Agent update activated", "target", target)
+			if err := update.ForgetAttempts(paths); err != nil {
+				logger.Warn("update leftovers remain", "error", err.Error())
+			}
 			removeStaleAssets()
 		}
 		nudge()

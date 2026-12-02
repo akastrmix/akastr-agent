@@ -105,7 +105,7 @@ Agent 程序内固定官方 IPQuality 脚本的 commit 与 SHA-256（`internal/m
 
 **磁盘布局固定为 A/B 两个 slot。** `/usr/local/lib/akastr-agent/slots/{a,b}` 各放一份程序与配置，`current` 符号链接指向正在使用的 slot，systemd 只启动 `current`。切换就是一次原子 rename；另一个 slot 自然就是上一版，不需要清理逻辑。identity 在 `/etc/akastr-agent`，执行日志与 IP 状态在 `/var/lib/akastr-agent`，二者都不属于 slot，安装和更新都不改写它们。
 
-**安装（fix-forward）。** `install.sh` 只下载并核对批准版本的程序，其余由 `akastr-agent install` 完成：取锁 → 核对归属（已有 identity 属于别的节点，或有执行状态却没有 identity，都拒绝）→ 取回并解密配置 → Runner 安装依赖与固定版本脚本 → 写入非活动 slot 并验证运行依赖 → 生成新 Ed25519 key 并注册。注册成功前旧部署照常运行；成功后停止服务、写入 identity、切换 `current`、清理旧版布局遗留、写入 unit 并重启。任何一步失败都重跑同一命令修复，不做本机回滚。
+**安装（fix-forward）。** `install.sh` 只下载并核对批准版本的程序，其余由 `akastr-agent install` 完成：取锁 → 核对归属（已有 identity 属于别的节点，或有执行状态却没有 identity，都拒绝）→ 取回并解密配置 → Runner 安装依赖与固定版本脚本 → 写入非活动 slot 并验证运行依赖 → 生成新 Ed25519 key 并注册。注册成功前旧部署照常运行；成功后停止服务、写入 identity、切换 `current`、清掉更新记录与下载残片、写入 unit 并重启。unit 只由安装写入，节点在 `node.software` 里报告它是否仍是本版本的内容。任何一步失败都重跑同一命令修复，不做本机回滚。卸载由程序完成，复用各模块“关掉模块”时的清理。
 
 **自动更新。** 主进程每 60 秒、以及业务连接每次结束或就绪时，向 Cloud 发一次签名的更新检查（协议见 [PROTOCOL.md](PROTOCOL.md#更新检查)）。发现目标后：
 
@@ -113,7 +113,7 @@ Agent 程序内固定官方 IPQuality 脚本的 commit 与 SHA-256（`internal/m
 - 把目标程序与配置写入非活动 slot，由候选程序自己执行 `version` 与 `prepare` 验证；
 - 取得进程级更新 lease 并确认本地没有进行中的 operation 或 ChangeIP 核对，否则稍后重试；
 - 在 `update-attempt.json` 记下一次尝试后，以候选程序原地替换进程；
-- 候选程序收到 `hello.accepted` 后先切换 `current`，再处理业务；45 秒内未被接受就记录原因并退出，systemd 重启仍指向旧 slot 的 `current`。
+- 候选程序收到 `hello.accepted` 后先切换 `current`、删掉尝试记录，再处理业务；45 秒内未被接受就记录原因并退出，systemd 重启仍指向旧 slot 的 `current`。
 
 同一目标连续失败两次后暂停，每六小时再自动试一次，所以临时故障能自行恢复，坏版本也不会造成重启风暴。失败原因随下一次检查上报，后台显示在节点详情中。
 

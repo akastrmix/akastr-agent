@@ -124,7 +124,7 @@ Operation 只用于不能重复执行的一次性动作。Cloud 拥有、经常�
 
 ### `xui`
 
-本模块适配原版 3x-ui **2.9.4**，Xray 固定为 **26.7.28**，不自动升级，不维护多版本兼容层；更换这些版本须先实测接口与真实连接行为。
+本模块适配原版 3x-ui **2.9.4**，Xray 固定为 **26.7.28**，不自动升级，不维护多版本兼容层；更换这些版本须先实测接口与真实连接行为。节点在 `node.software` 里报告实际运行的版本，Cloud 据此提示偏离。
 
 key 是面板入站 ID（十进制正整数）。state 必须且只能包含 `clients`，每项必须且只能包含：
 
@@ -276,6 +276,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 | `routing.outbound_health` | `outbounds`，见下 |
 | `firewall.status` | `mode`、`ssh_ports`、`panel_port`、`listening`、`conntrack`、`hits`、`domains`、`foreign_tables`，见下 |
 | `metrics.sample` | `boot_id`、`uptime_seconds`、`cpu`、`load`、`memory`、`swap`、`disk`、`connections`、`processes`、`interfaces`、`system`，见下 |
+| `node.software` | `unit_current`、`xui`，见下 |
 
 `xui.snapshot` 每分钟读取一次面板并发送，内容没变也发（Cloud 用相邻两份快照的差算速度，闲着的一分钟也要报出来），每次连接 ready 后立即发送；只保留最新一份，未确认的旧快照原样重发，内容变了才被新快照取代。
 
@@ -331,6 +332,11 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 - `system`：`os`（`/etc/os-release` 的 PRETTY_NAME，读不到为 null）、`kernel`（`/proc/sys/kernel/osrelease`）、`arch`（uname 的 machine，例如 `x86_64`）、`cpu_model`（`/proc/cpuinfo` 第一个 `model name`，没有为 null）、`cpu_cores`（`/sys/devices/system/cpu/online` 列出的 CPU 个数）、`virtualization`（`systemd-detect-virt` 的输出，`none` 也照报：没有虚拟化时它输出 `none` 并以 1 退出；运行失败为 null）。
 
 除写明可为 null 的项以外，任何一项读不到，这一分钟就不发，只在开始读不到时记一次日志。
+
+`node.software`（每个 Agent 都发，不属于任何模块）每 5 分钟一次，连接 ready 后立即发；只保留最新一份，未确认的旧一份原样重发，内容变了才被取代。data 必须且只能包含：
+
+- `unit_current`：`/etc/systemd/system/akastr-agent.service` 是否与本版本安装器写出的内容逐字相同。自动更新不改这个文件，只有重跑安装命令才会改写，所以版本改了 unit 后，没重装的节点为 false。
+- `xui`：没开 `xui` 模块时为 null；开了时为 `panel`、`xray`、`tested_panel`、`tested_xray`。`panel` 是启动这个 Xray 的 3x-ui 程序 `x-ui -v` 输出的版本，`xray` 是该 Xray 程序 `version` 输出第一行的版本号；读不到（例如 Xray 没在运行）时为 null。两者每个 Xray 进程只读一次，切换 Xray 版本或更新面板都会重启它。`tested_panel`、`tested_xray` 是本 Agent 测过的版本（见 [`xui`](#xui)），Cloud 拿实际版本与它们比较，不另存一份。
 
 ## IP 观察、ChangeIP 与 IPv4 核对
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -44,10 +45,15 @@ func PrepareScript(ctx context.Context, client *http.Client, root string) error 
 	return script.EnsurePinnedScript(ctx, client, script.PinnedPath(root))
 }
 
-// RemoveStaleScripts deletes the scripts of earlier pins under root. Only a
-// committed deployment calls it: a later candidate downloads its own pin.
-func RemoveStaleScripts(root string) error {
-	return script.RemoveOtherScripts(filepath.Dir(script.PinnedPath(root)))
+// RemoveStaleScripts deletes the scripts of earlier pins under root, or all of
+// them when the Runner is off. Only a committed deployment calls it: a later
+// candidate downloads its own pin.
+func RemoveStaleScripts(root string, enabled bool) error {
+	directory := filepath.Dir(script.PinnedPath(root))
+	if !enabled {
+		return os.RemoveAll(directory)
+	}
+	return script.RemoveOtherScripts(directory)
 }
 
 func (h *Handler) CommandType() string    { return CommandType }

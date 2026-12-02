@@ -230,6 +230,29 @@
       }
     },
     {
+      "name": "agent-node-software",
+      "direction": "agent_to_cloud",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174190",
+        "type": "report",
+        "sent_at": "2026-08-18T00:00:10.000Z",
+        "body": {
+          "report_id": "123e4567-e89b-42d3-a456-426614174191",
+          "kind": "node.software",
+          "data": {
+            "unit_current": true,
+            "xui": {
+              "panel": "2.9.4",
+              "xray": null,
+              "tested_panel": "2.9.4",
+              "tested_xray": "26.7.28"
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "cloud-xui-state-put",
       "direction": "cloud_to_agent",
       "message": {

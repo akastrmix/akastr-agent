@@ -25,6 +25,9 @@ func NewCleanup(leftovers string, retry time.Duration, clean func(context.Contex
 	return &Cleanup{leftovers: leftovers, retry: retry, clean: clean, done: make(chan struct{})}
 }
 
+// Once runs the cleanup a single time, outside any process that runs modules.
+func (c *Cleanup) Once(ctx context.Context) error { return c.clean(ctx) }
+
 // Done closes once the cleanup succeeded.
 func (c *Cleanup) Done() <-chan struct{} { return c.done }
 

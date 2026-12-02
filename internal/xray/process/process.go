@@ -120,6 +120,22 @@ func (x Xray) Binary() (string, error) {
 	return os.Readlink(filepath.Join(x.dir, "exe"))
 }
 
+// PanelBinary is the program of the 3x-ui panel that started this Xray.
+func (x Xray) PanelBinary() (string, error) {
+	pid := parent(x.dir)
+	if pid == "" {
+		return "", errors.New("the parent of the Xray process cannot be read")
+	}
+	exe, err := os.Readlink(filepath.Join(filepath.Dir(x.dir), pid, "exe"))
+	if err != nil {
+		return "", err
+	}
+	if filepath.Base(exe) != "x-ui" {
+		return "", errors.New("the Xray process was not started by the 3x-ui panel")
+	}
+	return exe, nil
+}
+
 // AssetEnv is where the process finds its geoip and geosite files, as an
 // environment entry for another run of the same binary; nil means the
 // binary's own directory, Xray's default.

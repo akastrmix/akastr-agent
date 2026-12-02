@@ -32,13 +32,14 @@ func main() {
 // `prepare` on a newer candidate, then execs it with `run`.
 func run(arguments []string, output io.Writer) error {
 	if len(arguments) == 0 {
-		return errors.New("expected one of: run, prepare, install, version")
+		return errors.New("expected one of: run, prepare, install, uninstall, version")
 	}
 	flags := flag.NewFlagSet(arguments[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	configPath := flags.String("config", "", "configuration file")
 	agentID := flags.String("agent-id", "", "expected node UUID")
 	revision := flags.Int64("revision", 0, "expected configuration revision")
+	destroy := flags.Bool("confirm-destroy-local-agent", false, "confirm uninstall")
 	if err := flags.Parse(arguments[1:]); err != nil {
 		return err
 	}
@@ -51,6 +52,13 @@ func run(arguments []string, output io.Writer) error {
 		return err
 	case "install":
 		return runInstall(output)
+	case "uninstall":
+		if !*destroy {
+			return errors.New("uninstall requires --confirm-destroy-local-agent")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		return install.Uninstall(ctx, layout.Default(), install.RunSystem(output), output)
 	case "prepare":
 		if *configPath == "" {
 			return errors.New("prepare requires --config")
@@ -103,8 +111,7 @@ func runInstall(output io.Writer) error {
 	return install.Install(ctx, install.Options{
 		AgentID: agentID, MachineToken: token, BootstrapEndpoint: endpoint, Version: version,
 		Executable: executable, Layout: layout.Default(),
-		UnitFile: "/etc/systemd/system/akastr-agent.service",
-		System:   install.RunSystem(output), Output: output,
+		System: install.RunSystem(output), Output: output,
 	})
 }
 

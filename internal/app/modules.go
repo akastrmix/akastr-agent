@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/akastrmix/akastr-agent/internal/layout"
+	"github.com/akastrmix/akastr-agent/internal/module"
 	"github.com/akastrmix/akastr-agent/internal/modules/changeip"
 	"github.com/akastrmix/akastr-agent/internal/modules/connectionrecords"
 	"github.com/akastrmix/akastr-agent/internal/modules/diagnostics"
@@ -21,6 +22,7 @@ import (
 	"github.com/akastrmix/akastr-agent/internal/modules/ratelimit"
 	"github.com/akastrmix/akastr-agent/internal/modules/routing"
 	"github.com/akastrmix/akastr-agent/internal/modules/socks5"
+	"github.com/akastrmix/akastr-agent/internal/modules/software"
 	"github.com/akastrmix/akastr-agent/internal/modules/xui"
 	"github.com/akastrmix/akastr-agent/internal/panel"
 	"github.com/akastrmix/akastr-agent/internal/xray/accesslog"
@@ -123,11 +125,27 @@ func (m modules) hostCommands() (commands, packages []string) {
 	return commands, packages
 }
 
-// RemoveStaleAssets deletes pinned module assets that only earlier deployments
-// used. Call it once this deployment is committed. A node with the Runner off
-// may still hold an earlier pin's script.
-func RemoveStaleAssets(paths layout.Layout) error {
-	return ipqualityrunner.RemoveStaleScripts(paths.Root)
+// RemoveStaleAssets deletes pinned module assets this deployment does not use:
+// an earlier pin's script, or every script once the Runner is off. Call it once
+// this deployment is committed.
+func (m *Model) RemoveStaleAssets(paths layout.Layout) error {
+	return ipqualityrunner.RemoveStaleScripts(paths.Root, m.modules.runner != nil)
+}
+
+// RemoveLeftovers runs once the cleanup of everything a module can leave
+// outside the process. Uninstalling runs it after the service has stopped; a
+// module that leaves such state adds its cleanup here as well as in build.
+func RemoveLeftovers(ctx context.Context, paths layout.Layout) error {
+	var failed []error
+	for _, cleanup := range []*module.Cleanup{
+		ratelimit.Leftovers(), connectionrecords.Leftovers(paths.StateDir),
+		firewall.Leftovers(paths.StateDir), diagnostics.NewSweeper(),
+	} {
+		if err := cleanup.Once(ctx); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // prepare fetches pinned module assets before the runtime is built.
@@ -196,6 +214,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 	if m.metrics != nil {
 		runtime.reporters = append(runtime.reporters, metrics.New())
 	}
+	runtime.reporters = append(runtime.reporters, software.New(paths, m.xui != nil))
 	sweeper := diagnostics.NewSweeper()
 	runtime.workers = append(runtime.workers, sweeper)
 	if m.diagnostics != nil {

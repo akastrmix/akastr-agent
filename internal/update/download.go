@@ -81,7 +81,7 @@ func download(ctx context.Context, client *http.Client, url, userAgent, partial,
 	case response.StatusCode == http.StatusPartialContent && have > 0 && rangeStart(response) == have:
 	case response.StatusCode == http.StatusRequestedRangeNotSatisfiable && have > 0:
 		// Everything was received before; only the digest is left to check.
-		return verified(file, partial, want)
+		return verified(partial, want)
 	case response.StatusCode == http.StatusOK:
 		have = 0
 		if err := file.Truncate(0); err != nil {
@@ -97,16 +97,16 @@ func download(ctx context.Context, client *http.Client, url, userAgent, partial,
 	if _, err := io.Copy(file, io.LimitReader(body, maxBinaryBytes-have+1)); err != nil {
 		return nil, err
 	}
-	return verified(file, partial, want)
+	return verified(partial, want)
 }
 
-func verified(file *os.File, partial, want string) ([]byte, error) {
+func verified(partial, want string) ([]byte, error) {
 	contents, err := os.ReadFile(partial)
 	if err != nil {
 		return nil, err
 	}
 	if len(contents) > maxBinaryBytes || digest(contents) != want {
-		_ = file.Truncate(0)
+		_ = os.Remove(partial)
 		return nil, errors.New("downloaded binary does not match the approved digest")
 	}
 	_ = os.Remove(partial)

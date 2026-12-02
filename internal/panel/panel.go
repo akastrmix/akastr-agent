@@ -23,6 +23,10 @@ import (
 	"time"
 )
 
+// TestedVersion is the 3x-ui release this client and the modules using it are
+// tested with (docs/PROTOCOL.md, xui).
+const TestedVersion = "2.9.4"
+
 const (
 	maxReply = 8 * 1024 * 1024
 	// requestTimeout bounds each request, the login included.

@@ -75,10 +75,10 @@ func testInstall(t *testing.T, root string) (Options, *fakeControl, *[]string) {
 	return Options{
 		AgentID: testAgentID, MachineToken: base64.RawURLEncoding.EncodeToString(token),
 		BootstrapEndpoint: server.URL + "/internal/agents/bootstrap", Version: "v1.7.0",
-		Executable: executable, UnitFile: filepath.Join(root, "akastr-agent.service"),
+		Executable: executable,
 		Layout: layout.Layout{
 			Root: filepath.Join(root, "lib"), StateDir: filepath.Join(root, "state"),
-			IdentityFile: filepath.Join(root, "etc", "identity.json"),
+			IdentityFile: filepath.Join(root, "etc", "identity.json"), UnitFile: filepath.Join(root, "akastr-agent.service"),
 		},
 		HTTPClient: server.Client(), Output: &bytes.Buffer{},
 		System: func(_ context.Context, name string, args ...string) error {
@@ -107,7 +107,7 @@ func TestReinstallKeepsExecutionState(t *testing.T) {
 	journal := `{"schema_version":1,"active":{},"recent":[]}`
 	writeFile(t, paths.StateFile(), journal)
 	writeFile(t, paths.IdentityFile, `{"schema_version":2,"enrollment_state":"confirmed","agent_id":"`+testAgentID+`"}`)
-	writeFile(t, options.UnitFile, "old unit")
+	writeFile(t, options.Layout.UnitFile, "old unit")
 
 	if err := Install(t.Context(), options); err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestReinstallKeepsExecutionState(t *testing.T) {
 	if got, _ := os.ReadFile(layout.SlotConfig(paths.Current())); !bytes.Equal(got, control.payload) {
 		t.Fatal("installed configuration differs from Cloud's configuration")
 	}
-	unit, _ := os.ReadFile(options.UnitFile)
+	unit, _ := os.ReadFile(options.Layout.UnitFile)
 	if !strings.Contains(string(unit), "ExecStart="+paths.Current()+"/akastr-agent run --config "+paths.Current()+"/config.json") {
 		t.Fatalf("unit does not start the current slot:\n%s", unit)
 	}

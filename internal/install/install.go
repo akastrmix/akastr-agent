@@ -18,6 +18,7 @@ import (
 	"github.com/akastrmix/akastr-agent/internal/config"
 	"github.com/akastrmix/akastr-agent/internal/identity"
 	"github.com/akastrmix/akastr-agent/internal/layout"
+	"github.com/akastrmix/akastr-agent/internal/update"
 )
 
 const serviceName = "akastr-agent.service"
@@ -33,7 +34,6 @@ type Options struct {
 	// Executable is this installer binary; it becomes the installed release.
 	Executable string
 	Layout     layout.Layout
-	UnitFile   string
 	HTTPClient *http.Client
 	System     System
 	LookPath   func(string) (string, error)
@@ -108,7 +108,7 @@ func Install(ctx context.Context, o Options) error {
 	}); err != nil {
 		return err
 	}
-	if _, err := os.Stat(o.UnitFile); err == nil {
+	if _, err := os.Stat(o.Layout.UnitFile); err == nil {
 		if err := o.System(ctx, "systemctl", "stop", serviceName); err != nil {
 			return fmt.Errorf("stop the running Agent: %w", err)
 		}
@@ -119,10 +119,10 @@ func Install(ctx context.Context, o Options) error {
 	if err := o.Layout.Activate(slot); err != nil {
 		return err
 	}
-	if err := os.Remove(o.Layout.AttemptFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := update.ForgetAttempts(o.Layout); err != nil {
 		return err
 	}
-	if err := layout.WriteFile(o.UnitFile, []byte(unit(o.Layout)), 0o644); err != nil {
+	if err := layout.WriteFile(o.Layout.UnitFile, []byte(o.Layout.Unit()), 0o644); err != nil {
 		return err
 	}
 	_ = o.System(ctx, "systemctl", "reset-failed", serviceName)
@@ -191,40 +191,6 @@ func installHostPackages(ctx context.Context, o Options, model *app.Model) error
 		return fmt.Errorf("command %s is unavailable after package installation", command)
 	}
 	return nil
-}
-
-func unit(paths layout.Layout) string {
-	current := paths.Current()
-	return fmt.Sprintf(`[Unit]
-Description=Akastr Agent
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=notify
-NotifyAccess=main
-ExecStart=%s run --config %s
-Restart=always
-RestartSec=5s
-TimeoutStartSec=45s
-TimeoutStopSec=30s
-UMask=0077
-NoNewPrivileges=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=%s %s
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-
-[Install]
-WantedBy=multi-user.target
-`, layout.SlotBinary(current), layout.SlotConfig(current), paths.StateDir, paths.Root)
 }
 
 // RunSystem runs a host command with its output shown to the operator.
