@@ -38,7 +38,7 @@ func Uninstall(ctx context.Context, paths layout.Layout, system System, output i
 	}
 	if installed {
 		// A unit that failed once stays listed as failed after its file is gone.
-		_ = system(ctx, "systemctl", "reset-failed", serviceName)
+		resetFailed(ctx, system)
 		if err := os.Remove(paths.UnitFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

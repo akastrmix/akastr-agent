@@ -125,7 +125,7 @@ func Install(ctx context.Context, o Options) error {
 	if err := layout.WriteFile(o.Layout.UnitFile, []byte(o.Layout.Unit()), 0o644); err != nil {
 		return err
 	}
-	_ = o.System(ctx, "systemctl", "reset-failed", serviceName)
+	resetFailed(ctx, o.System)
 	for _, command := range [][]string{
 		{"systemctl", "daemon-reload"},
 		{"systemctl", "enable", serviceName},
@@ -191,6 +191,14 @@ func installHostPackages(ctx context.Context, o Options, model *app.Model) error
 		return fmt.Errorf("command %s is unavailable after package installation", command)
 	}
 	return nil
+}
+
+// resetFailed clears a failed state the service holds. Asked of a unit that
+// is not failed, systemctl prints an error, which reads as a failed install.
+func resetFailed(ctx context.Context, system System) {
+	if system(ctx, "systemctl", "is-failed", "--quiet", serviceName) == nil {
+		_ = system(ctx, "systemctl", "reset-failed", serviceName)
+	}
 }
 
 // RunSystem runs a host command with its output shown to the operator.
