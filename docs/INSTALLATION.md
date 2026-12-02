@@ -187,10 +187,10 @@ Agent 不提供 `--update` 或本地回退 CLI。自动更新不重写 systemd u
 systemctl --no-pager --full status akastr-agent.service
 ```
 
-永久卸载使用当前批准的 installer 和显式销毁参数。后台删除节点后会显示这条命令，形如：
+永久卸载使用这台节点所在渠道批准版本的 installer 和显式销毁参数。后台删除节点后会显示这条命令，复制完整命令运行，不要自己拼写：测试版节点的命令指向测试版，换成通用地址会用正式版卸载，漏掉新版本才有的清理。形如：
 
 ```bash
-curl -fsSL https://<AkastrCloud 主控>/agent/install.sh | sh -s -- --uninstall --confirm-destroy-local-agent
+curl -fsSL https://github.com/akastrmix/akastr-agent/releases/download/<版本>/install.sh | sh -s -- --uninstall --confirm-destroy-local-agent
 ```
 
 卸载命令先下载并核对当前批准版本的程序，由它完成卸载：停止唯一 service；用与“关掉模块”相同的清理删除各模块留在进程外的东西（防火墙规则表与经它转发、尚未结束的连接，Agent 自己打开的 IPv4 转发开关，限速规则，诊断临时单元）；再永久删除该 unit、`/etc/akastr-agent`、`/var/lib/akastr-agent`、`/usr/local/lib/akastr-agent`、private key 和本地执行记录。中途失败直接重跑同一卸载命令。执行记录删除后，若主控仍有该节点未完成的任务，重装会被主控拒绝，直到管理员处理这些任务。操作者自行管理的固定 ChangeIP 程序不受影响。它不会自动删除后台节点。
