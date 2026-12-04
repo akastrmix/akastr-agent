@@ -353,10 +353,11 @@ func (f *Firewall) clean(ctx context.Context) string {
 	return f.save()
 }
 
-// Going back to no table takes three steps, in this order, whether Cloud
-// says off or the module is turned off or uninstalled (Leftovers): the
-// table goes, then the tracked connections it translated, then forwarding.
-// Each caller decides what a failed step means for it.
+// Going back to no table takes three steps, whether Cloud says off or the
+// module is turned off or uninstalled (Leftovers): the table goes, then the
+// tracked connections it translated, and forwarding this Agent turned on goes
+// back off (Leftovers turns it off first). Each caller decides what a failed
+// step means for it.
 
 // removeTable deletes the module's table when there is one.
 func removeTable(ctx context.Context, h host) error {

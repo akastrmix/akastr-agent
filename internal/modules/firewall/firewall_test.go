@@ -428,9 +428,10 @@ func TestForwardingIsTurnedOffOnlyWhereTheAgentTurnedItOn(t *testing.T) {
 	}
 }
 
-// Turning the module off or uninstalling takes the node back to no table in
-// the order Cloud's off does, and turns forwarding off only where this Agent
-// turned it on: a machine that forwarded before (Docker) keeps forwarding.
+// Turning the module off or uninstalling turns forwarding off before the
+// table goes, so the table guards the node until forwarding is off, and only
+// where this Agent turned it on: a machine that forwarded before (Docker)
+// keeps forwarding.
 func TestLeftoversTurnForwardingOffOnlyWhereTheAgentTurnedItOn(t *testing.T) {
 	for _, before := range []bool{false, true} {
 		dir := t.TempDir()
@@ -446,7 +447,7 @@ func TestLeftoversTurnForwardingOffOnlyWhereTheAgentTurnedItOn(t *testing.T) {
 		}
 		events := "remove"
 		if !before {
-			events += ",forwarding false"
+			events = "forwarding false," + events
 		}
 		if strings.Join(h.events, ",") != events || h.ipForward != before ||
 			strings.Join(h.forgotten, ",") != "udp/34820->203.0.113.7:34820" {
