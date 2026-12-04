@@ -1,9 +1,12 @@
 package script
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +62,76 @@ func TestInterpretScriptOutputFailures(t *testing.T) {
 			_, code := interpretScriptOutput(output, test.processError)
 			if code != test.wantCode {
 				t.Fatalf("interpretScriptOutput() code = %q, want %q", code, test.wantCode)
+			}
+		})
+	}
+}
+
+// Whoever controls one of the script's data sources can run commands in it;
+// as root those could read the Agent's identity and take the node.
+func TestScriptRunsAsNobody(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("switching to nobody needs root")
+	}
+	// A directory everyone may enter, so only the file's own mode keeps it.
+	directory, err := os.MkdirTemp("", "ipquality-nobody-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	if err := os.Chmod(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(directory, "secret")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath, err := writeTemporary([]byte("id -u\ncat \"$1\" 2>/dev/null || echo denied\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(scriptPath)
+	output, err := scriptCommand(scriptPath, secret).Output()
+	if err != nil || string(output) != "65534\ndenied\n" {
+		t.Fatalf("output = %q, error = %v", output, err)
+	}
+}
+
+// Through the target's proxy the script must not reach the target's own
+// services, such as an Xray API that needs no password.
+func TestRelayRefusesNonPublicDestinations(t *testing.T) {
+	relay, err := startSOCKSRelay(context.Background(), "127.0.0.1:1", Profile{Username: "u", Password: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	for name, request := range map[string][]byte{
+		"loopback": {5, 1, 0, 1, 127, 0, 0, 1, 0, 80},
+		"private":  {5, 1, 0, 1, 10, 0, 0, 1, 0, 80},
+		"ipv6":     append(append([]byte{5, 1, 0, 4}, net.IPv6loopback...), 0, 80),
+		"name":     append(append([]byte{5, 1, 0, 3, 9}, "localhost"...), 0, 80),
+	} {
+		t.Run(name, func(t *testing.T) {
+			connection, err := net.Dial("tcp", relay.listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer connection.Close()
+			_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+			greeting := make([]byte, 2)
+			if _, err := connection.Write([]byte{5, 1, 0}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(connection, greeting); err != nil {
+				t.Fatal(err)
+			}
+			reply := make([]byte, 10)
+			if _, err := connection.Write(request); err != nil {
+				t.Fatal(err)
+			}
+			// 2 is "not allowed by ruleset"; reaching the closed upstream would give 1.
+			if _, err := io.ReadFull(connection, reply); err != nil || reply[1] != 2 {
+				t.Fatalf("reply = %v, error = %v", reply, err)
 			}
 		})
 	}

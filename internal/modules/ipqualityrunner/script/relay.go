@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/akastrmix/akastr-agent/internal/netpolicy"
 	xproxy "golang.org/x/net/proxy"
 )
 
@@ -90,6 +92,13 @@ func relayConnection(ctx context.Context, client net.Conn, upstream string, cred
 	portBytes := make([]byte, 2)
 	if _, err := io.ReadFull(client, portBytes); err != nil {
 		return err
+	}
+	// The script must not reach the target's own services through its proxy.
+	// curl resolves names itself (socks5://), so a name never comes here.
+	if address, err := netip.ParseAddr(host); err != nil ||
+		!netpolicy.IsPublicIPv4(address) && !netpolicy.IsPublicIPv6(address) {
+		_, _ = client.Write([]byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0})
+		return errors.New("SOCKS destination is not a public address")
 	}
 	destination := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(portBytes))))
 	base := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}

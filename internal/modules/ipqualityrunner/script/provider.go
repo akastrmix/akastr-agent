@@ -116,12 +116,10 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 		return Result{Code: "proxy_relay_failed", IPv4Before: before, CheckedAt: checkedAt}
 	}
 	defer relay.Close()
-	process := exec.Command("/bin/bash", scriptPath, "-4", "-n", "-x", relay.URL())
-	process.Stdin = nil
+	process := scriptCommand(scriptPath, "-4", "-n", "-x", relay.URL())
 	output := &limitedBuffer{limit: maxOutputBytes}
 	process.Stdout = output
 	process.Stderr = io.Discard
-	configureProcess(process)
 	if err := process.Start(); err != nil {
 		return Result{Code: "script_start_failed", IPv4Before: before, CheckedAt: checkedAt}
 	}
@@ -193,14 +191,15 @@ func (p *Provider) pinnedScript() ([]byte, error) {
 }
 
 // writeTemporary writes the script that runs into the Agent's private
-// temporary directory and returns its path.
+// temporary directory and returns its path. It is readable by all, so that
+// nobody can run it.
 func writeTemporary(contents []byte) (string, error) {
 	file, err := os.CreateTemp("", "ipquality-*.sh")
 	if err != nil {
 		return "", err
 	}
 	_, writeErr := file.Write(contents)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
+	if err := errors.Join(writeErr, file.Chmod(0o644), file.Close()); err != nil {
 		_ = os.Remove(file.Name())
 		return "", err
 	}
