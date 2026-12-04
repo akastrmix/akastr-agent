@@ -15,7 +15,6 @@
 package connectionrecords
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -141,14 +140,10 @@ type batch struct {
 type Records struct {
 	dir  string
 	wake chan struct{}
-	// saved is what state.json held when the process started.
-	saved saved
 	// Only Run uses the spool; it is nil until it opens.
 	spool *spool
-	// openFailed and writeFailed keep a lasting failure to one log line.
-	openFailed, writeFailed bool
-	limit                   int64
-	free                    func(string) (int64, error)
+	// openFailed keeps a lasting failure to one log line.
+	openFailed bool
 
 	mu sync.Mutex
 	// buffer holds the records made since the last flush. While the queue
@@ -162,35 +157,29 @@ type Records struct {
 	// checking is set until the first line read after a start with a saved
 	// time says whether the log still held every line since.
 	checking bool
-	// gaps wait for Cloud; the first pendingGaps went with the batch waiting.
-	gaps        []gap
-	gapsChanged bool
+	// gaps were found since the last step, which hands them to the spool.
+	gaps []gap
+	// pending is the batch waiting, and acked set once its acknowledgement
+	// came, until the spool lets the batch leave.
 	pending     *protocol.ReportBody
-	// pendingSize is how many bytes of the queue the batch waiting fills, and
-	// acked how many at the queue's start were acknowledged but are still
-	// on disk: the next batch starts after them.
-	pendingSize, acked int64
-	pendingGaps        int
-	pendingFull        bool
+	acked       bool
+	pendingFull bool
 }
 
 var _ module.Reporter = (*Records)(nil)
 
-// New reads what an earlier process left in dir, and only reads it: an update
-// candidate builds its runtime before it takes over.
+// New reads the last line an earlier process queued from dir, and only reads
+// it: an update candidate builds its runtime before it takes over. The rest
+// the spool reads when it opens.
 func New(dir string) *Records {
-	r := &Records{dir: dir, wake: make(chan struct{}, 1), limit: maxQueued, free: freeSpace}
-	found, err := state.NewJSONFile(filepath.Join(dir, stateFile)).Load(&r.saved)
-	if err != nil {
-		// The queue is sent again from its start, which repeats only what
-		// Cloud has.
-		slog.Warn("connection records state unreadable", "error", err.Error())
-		r.saved = saved{}
+	r := &Records{dir: dir, wake: make(chan struct{}, 1)}
+	var last saved
+	// An unreadable state, which the spool reports, reads nothing back.
+	if found, err := state.NewJSONFile(filepath.Join(dir, stateFile)).Load(&last); found && err == nil {
+		if at, err := time.Parse(timeLayout, last.LastLineAt); err == nil {
+			r.seen, r.checking = at, true
+		}
 	}
-	if at, err := time.Parse(timeLayout, r.saved.LastLineAt); found && err == nil {
-		r.seen, r.checking = at, true
-	}
-	r.gaps = append([]gap(nil), r.saved.Gaps...)
 	return r
 }
 
@@ -275,19 +264,21 @@ func lost(records []record) gap {
 	return g
 }
 
-// addGap keeps a gap until Cloud acknowledges it. Records dropped extend the
-// last such gap not sent yet, as any gap does once there are maxGaps, so the
-// list stays short however long Cloud is away.
-func (r *Records) addGap(g gap) {
-	r.gapsChanged = true
-	for i := len(r.gaps) - 1; i >= r.pendingGaps; i-- {
-		if old := &r.gaps[i]; old.Reason == g.Reason && (g.Reason == backlogFull || len(r.gaps) >= maxGaps) {
+// addGap keeps a gap until the next step hands it to the spool.
+func (r *Records) addGap(g gap) { r.gaps = appendGap(r.gaps, 0, g) }
+
+// appendGap adds g to gaps whose first sent went with the batch waiting.
+// Records dropped extend the last such gap not sent yet, as any gap does once
+// there are maxGaps, so the list stays short however long Cloud is away.
+func appendGap(gaps []gap, sent int, g gap) []gap {
+	for i := len(gaps) - 1; i >= sent; i-- {
+		if old := &gaps[i]; old.Reason == g.Reason && (g.Reason == backlogFull || len(gaps) >= maxGaps) {
 			old.widen(g.StartedAt, g.EndedAt)
 			old.Lost += g.Lost
-			return
+			return gaps
 		}
 	}
-	r.gaps = append(r.gaps, g)
+	return append(gaps, g)
 }
 
 func (r *Records) signal() {
@@ -320,7 +311,7 @@ func (r *Records) Run(ctx context.Context, publish module.Publish) error {
 // again, or the next one. Until the queue opens, records wait in memory.
 func (r *Records) step(publish module.Publish) {
 	if r.spool == nil {
-		s, err := openSpool(r.dir, r.saved, r.limit, r.free)
+		s, err := openSpool(r.dir)
 		r.mu.Lock()
 		r.unqueued = err != nil
 		r.mu.Unlock()
@@ -337,119 +328,61 @@ func (r *Records) step(publish module.Publish) {
 	r.send(publish)
 }
 
-// flush applies acknowledgements to the queue on disk, writes the records
-// made since, and saves where the queue starts, the last line queued and the
-// gaps.
+// flush writes to the queue on disk what was taken in since the last step.
 func (r *Records) flush() {
-	s := r.spool
+	r.settle()
 	r.mu.Lock()
+	records, gaps, seen := r.buffer, r.gaps, r.seen
+	r.buffer, r.gaps = nil, nil
+	r.mu.Unlock()
+	r.spool.write(records, gaps, seen, r.cancel)
+}
+
+// settle lets the batch waiting leave the queue once its acknowledgement
+// came, and reports whether a batch still waits. Acknowledgements arrive on
+// another goroutine; only this one, before it writes or reads the next batch,
+// hands them to the spool.
+func (r *Records) settle() (waiting bool) {
+	r.mu.Lock()
+	acked, waiting := r.acked, r.pending != nil
+	r.acked = false
+	r.mu.Unlock()
+	if acked {
+		r.spool.ack()
+	}
+	return waiting
+}
+
+// cancel gives up the batch waiting, which a drop of the oldest records is
+// about to take, and reports whether its acknowledgement came first: then it
+// is not dropped but leaves.
+func (r *Records) cancel() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	acked := r.acked
-	records, seen := r.buffer, r.seen
-	r.acked, r.buffer = 0, nil
-	r.mu.Unlock()
-	s.saved.Head += acked
-	changed := acked > 0
-	var data bytes.Buffer
-	encoder := json.NewEncoder(&data)
-	for _, rec := range records {
-		_ = encoder.Encode(rec)
-	}
-	if err := r.makeRoom(int64(data.Len())); err != nil {
-		slog.Warn("connection records queue not compacted", "error", err.Error())
-	}
-	if len(records) > 0 {
-		changed = true
-		err := s.append(data.Bytes())
-		if err != nil {
-			if !r.writeFailed {
-				slog.Warn("connection records not written; dropping them until they are", "error", err.Error())
-			}
-			r.mu.Lock()
-			r.addGap(lost(records))
-			r.mu.Unlock()
-		}
-		r.writeFailed = err != nil
-	}
-	r.mu.Lock()
-	if !seen.IsZero() && format(seen) != s.saved.LastLineAt {
-		s.saved.LastLineAt, changed = format(seen), true
-	}
-	if r.gapsChanged {
-		s.saved.Gaps, r.gapsChanged, changed = append([]gap(nil), r.gaps...), false, true
-	}
-	r.mu.Unlock()
-	if changed {
-		if err := s.save(); err != nil {
-			slog.Warn("connection records state not saved", "error", err.Error())
-		}
-	}
-}
-
-// makeRoom gives back the space of what left the queue once it is more than
-// the queue, and when need more bytes do not fit all the same, first drops
-// the oldest records.
-func (r *Records) makeRoom(need int64) error {
-	s := r.spool
-	if !s.fits(need) {
-		if err := r.dropOldest(need); err != nil {
-			return err
-		}
-	}
-	if s.compactable() {
-		return s.compact()
-	}
-	return nil
-}
-
-// dropOldest drops the oldest records, the batch waiting among them, and
-// saves their gap with the queue's new start, before their space is given
-// back. What was acknowledged since the flush began leaves first.
-func (r *Records) dropOldest(need int64) error {
-	s := r.spool
-	r.mu.Lock()
-	late := r.acked
-	r.pending, r.pendingSize, r.pendingGaps, r.acked = nil, 0, 0, 0
-	r.mu.Unlock()
-	s.saved.Head += late
-	g, err := s.drop(need)
-	if err != nil || g.Lost == 0 {
-		return err
-	}
-	r.mu.Lock()
-	r.addGap(g)
-	s.saved.Gaps, r.gapsChanged = append([]gap(nil), r.gaps...), false
-	r.mu.Unlock()
-	return s.save()
+	r.pending, r.acked = nil, false
+	return acked
 }
 
 // send sends the waiting batch again, or the next one from the queue with the
 // gaps.
 func (r *Records) send(publish module.Publish) {
-	r.mu.Lock()
-	// With no batch waiting no acknowledgement can come, so what was
-	// acknowledged stays put while the next batch is read after it.
-	waiting, acked := r.pending != nil, r.acked
-	r.mu.Unlock()
-	if !waiting {
-		records, size, err := r.spool.read(acked, maxBatch)
+	// With no batch waiting no acknowledgement can come, so none is missed
+	// while the next batch is read.
+	if !r.settle() {
+		records, gaps, err := r.spool.next()
 		if err != nil {
 			slog.Warn("connection records queue unreadable", "error", err.Error())
 			return
 		}
-		r.mu.Lock()
-		if len(records) == 0 && size > 0 {
-			// Only lines that are not records: they leave as if acknowledged.
-			r.acked += size
-			size = 0
-		}
-		gaps := r.gaps[:min(len(r.gaps), maxGaps)]
 		if len(records) > 0 || len(gaps) > 0 {
 			if data, err := json.Marshal(batch{Records: records, Gaps: gaps}); err == nil {
+				r.mu.Lock()
 				r.pending = &protocol.ReportBody{ReportID: protocol.NewUUID(), Kind: KindBatch, Data: json.RawMessage(data)}
-				r.pendingSize, r.pendingGaps, r.pendingFull = size, len(gaps), len(records) == maxBatch
+				r.pendingFull = len(records) == maxBatch
+				r.mu.Unlock()
 			}
 		}
-		r.mu.Unlock()
 	}
 	r.mu.Lock()
 	if r.pending == nil {
@@ -472,12 +405,7 @@ func (r *Records) Acknowledge(reportID string) (bool, error) {
 	if r.pending == nil || r.pending.ReportID != reportID {
 		return false, nil
 	}
-	r.acked += r.pendingSize
-	if r.pendingGaps > 0 {
-		r.gaps = append(r.gaps[:0:0], r.gaps[r.pendingGaps:]...)
-		r.gapsChanged = true
-	}
-	r.pending, r.pendingSize, r.pendingGaps = nil, 0, 0
+	r.pending, r.acked = nil, true
 	if r.pendingFull || len(r.buffer) >= maxBatch {
 		r.signal()
 	}

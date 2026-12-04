@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/akastrmix/akastr-agent/internal/state"
 )
@@ -45,7 +47,9 @@ type saved struct {
 // once Cloud acknowledges its batch, or is dropped as one of the oldest when
 // the file would grow past its limit. The space before the start is given
 // back by moving the queue to the front of the same file, so the file is all
-// the disk the queue takes.
+// the disk the queue takes. The batch waiting is the records at the queue's
+// start and the gaps at the start of the list: its acknowledgement lets those
+// leave.
 //
 // Writes are ordered so that a crash at any point leaves what was there
 // before or what is there after: each write is synced before it counts,
@@ -59,13 +63,22 @@ type spool struct {
 	size  int64
 	saved saved
 	state *state.JSONFile
+	// unsaved is set while saved holds changes state.json does not.
+	unsaved bool
+	// sent and sentGaps are how many bytes of the queue and gaps went with
+	// the batch waiting.
+	sent     int64
+	sentGaps int
+	// writeFailed keeps a lasting failure to one log line.
+	writeFailed bool
 	// limit bounds the file, and free tells the space left on its file
 	// system.
 	limit int64
 	free  func(dir string) (int64, error)
 }
 
-func openSpool(dir string, from saved, limit int64, free func(string) (int64, error)) (*spool, error) {
+// openSpool opens the queue in dir and reads where it stands.
+func openSpool(dir string) (*spool, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -73,16 +86,17 @@ func openSpool(dir string, from saved, limit int64, free func(string) (int64, er
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	// v1.31.0 rewrote the queue through this file, which a crash could leave.
-	// Remove once every node with connection records has run v1.31.1.
-	if err := os.Remove(filepath.Join(dir, ".queue.jsonl.new")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
 	file, err := os.OpenFile(filepath.Join(dir, queueFile), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	s := &spool{dir: dir, file: file, saved: from, state: state.NewJSONFile(filepath.Join(dir, stateFile)), limit: limit, free: free}
+	s := &spool{dir: dir, file: file, state: state.NewJSONFile(filepath.Join(dir, stateFile)), limit: maxQueued, free: freeSpace}
+	if _, err := s.state.Load(&s.saved); err != nil {
+		// The queue is sent again from its start, which repeats only what
+		// Cloud has.
+		slog.Warn("connection records state unreadable", "error", err.Error())
+		s.saved = saved{}
+	}
 	if err := s.recover(); err != nil {
 		file.Close()
 		return nil, err
@@ -152,7 +166,91 @@ func freeSpace(dir string) (int64, error) {
 
 func (s *spool) close() { s.file.Close() }
 
-func (s *spool) save() error { return s.state.Save(s.saved) }
+func (s *spool) save() error {
+	if err := s.state.Save(s.saved); err != nil {
+		return err
+	}
+	s.unsaved = false
+	return nil
+}
+
+// addGap keeps a gap until Cloud acknowledges it.
+func (s *spool) addGap(g gap) {
+	s.saved.Gaps, s.unsaved = appendGap(s.saved.Gaps, s.sentGaps, g), true
+}
+
+// write brings the queue up to a step: it keeps the gaps found since the last
+// one, writes the records made since, and saves them with the time of the
+// last line taken in. Records it cannot write become a gap. cancel gives up
+// the batch waiting, before a drop of the oldest records takes it, and
+// reports whether its acknowledgement came first.
+func (s *spool) write(records []record, gaps []gap, seen time.Time, cancel func() bool) {
+	for _, g := range gaps {
+		s.addGap(g)
+	}
+	data := encode(records)
+	err := s.makeRoom(int64(len(data)), cancel)
+	if err != nil {
+		slog.Warn("connection records queue not compacted", "error", err.Error())
+	}
+	if len(records) > 0 {
+		// When room could not be made, the start state.json holds may not
+		// be the queue's: records written after it could be skipped by a
+		// crash, so they are a gap instead.
+		if err == nil {
+			err = s.append(data)
+		}
+		if err != nil {
+			if !s.writeFailed {
+				slog.Warn("connection records not written; dropping them until they are", "error", err.Error())
+			}
+			s.addGap(lost(records))
+		}
+		s.writeFailed = err != nil
+	}
+	if !seen.IsZero() && format(seen) != s.saved.LastLineAt {
+		s.saved.LastLineAt, s.unsaved = format(seen), true
+	}
+	if s.unsaved {
+		if err := s.save(); err != nil {
+			slog.Warn("connection records state not saved", "error", err.Error())
+		}
+	}
+}
+
+// encode makes the lines of records.
+func encode(records []record) []byte {
+	var data bytes.Buffer
+	encoder := json.NewEncoder(&data)
+	for _, rec := range records {
+		_ = encoder.Encode(rec)
+	}
+	return data.Bytes()
+}
+
+// next reads the next batch: up to maxBatch records from the queue's start
+// and the first maxGaps gaps, which wait for their acknowledgement from then
+// on. Lines that are not records leave as if acknowledged.
+func (s *spool) next() ([]json.RawMessage, []gap, error) {
+	records, size, err := s.read(maxBatch)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(records) == 0 && size > 0 {
+		s.saved.Head += size
+		s.unsaved, size = true, 0
+	}
+	gaps := s.saved.Gaps[:min(len(s.saved.Gaps), maxGaps)]
+	s.sent, s.sentGaps = size, len(gaps)
+	return records, gaps, nil
+}
+
+// ack lets the batch waiting leave; state.json has it on the next write.
+func (s *spool) ack() {
+	s.saved.Head += s.sent
+	s.saved.Gaps = s.saved.Gaps[s.sentGaps:]
+	s.sent, s.sentGaps, s.unsaved = 0, 0, true
+}
 
 // queued is how much of the file is waiting.
 func (s *spool) queued() int64 { return s.size - s.saved.Head }
@@ -183,11 +281,10 @@ func (s *spool) append(data []byte) error {
 	return nil
 }
 
-// scan passes each line from skip bytes past the queue's start, without its
-// newline, until take returns false, and returns how many bytes the lines it
-// passed fill.
-func (s *spool) scan(skip int64, take func(line []byte) bool) (int64, error) {
-	r := bufio.NewReaderSize(io.NewSectionReader(s.file, s.saved.Head+skip, s.queued()-skip), 64<<10)
+// scan passes each line from the queue's start, without its newline, until
+// take returns false, and returns how many bytes the lines it passed fill.
+func (s *spool) scan(take func(line []byte) bool) (int64, error) {
+	r := bufio.NewReaderSize(io.NewSectionReader(s.file, s.saved.Head, s.queued()), 64<<10)
 	var read int64
 	for {
 		line, err := r.ReadBytes('\n')
@@ -204,12 +301,12 @@ func (s *spool) scan(skip int64, take func(line []byte) bool) (int64, error) {
 	}
 }
 
-// read returns up to n records from skip bytes past the queue's start, as
-// they were written, and how many bytes they fill. A line that is not a JSON
-// object, which only a damaged disk writes, is passed over.
-func (s *spool) read(skip int64, n int) ([]json.RawMessage, int64, error) {
+// read returns up to n records from the queue's start, as they were written,
+// and how many bytes they fill. A line that is not a JSON object, which only
+// a damaged disk writes, is passed over.
+func (s *spool) read(n int) ([]json.RawMessage, int64, error) {
 	records := make([]json.RawMessage, 0, min(n, 64))
-	size, err := s.scan(skip, func(line []byte) bool {
+	size, err := s.scan(func(line []byte) bool {
 		if bytes.HasPrefix(line, []byte("{")) && json.Valid(line) {
 			records = append(records, line)
 		}
@@ -224,14 +321,45 @@ func (s *spool) fits(need int64) bool {
 	return s.size+need <= s.limit || (s.compactable() && s.queued()+need <= s.limit)
 }
 
+// makeRoom gives back the space of what left the queue once it is more than
+// the queue, and when need more bytes do not fit all the same, first drops
+// the oldest records.
+func (s *spool) makeRoom(need int64, cancel func() bool) error {
+	if !s.fits(need) {
+		if err := s.dropOldest(need, cancel); err != nil {
+			return err
+		}
+	}
+	if s.compactable() {
+		return s.compact()
+	}
+	return nil
+}
+
+// dropOldest drops the oldest records, the batch waiting among them, and
+// saves their gap with the queue's new start, before their space is given
+// back. The batch leaves first if its acknowledgement came.
+func (s *spool) dropOldest(need int64, cancel func() bool) error {
+	if cancel() {
+		s.ack()
+	}
+	s.sent, s.sentGaps = 0, 0
+	g, err := s.drop(need)
+	if err != nil || g.Lost == 0 {
+		return err
+	}
+	s.addGap(g)
+	return s.save()
+}
+
 // drop moves the queue's start past the oldest records until the queue is
 // shorter than what is before it, so that it can be compacted, and need more
-// bytes then fit; it returns their gap. Nothing is written: the caller saves
+// bytes then fit; it returns their gap. Nothing is written: dropOldest saves
 // the gap with the new start before the compaction gives their space back.
 func (s *spool) drop(need int64) (gap, error) {
 	g := gap{Reason: backlogFull}
 	head := s.saved.Head
-	dropped, err := s.scan(0, func(line []byte) bool {
+	dropped, err := s.scan(func(line []byte) bool {
 		var t times
 		if json.Unmarshal(line, &t) == nil && t.At != "" {
 			g.widen(t.gapTime(), t.gapTime())
@@ -272,7 +400,7 @@ func (s *spool) compact() error {
 	if err := s.file.Truncate(n); err != nil {
 		return err
 	}
-	s.size, s.saved.Head = n, 0
+	s.size, s.saved.Head, s.unsaved = n, 0, true
 	if err := s.file.Sync(); err != nil {
 		return err
 	}

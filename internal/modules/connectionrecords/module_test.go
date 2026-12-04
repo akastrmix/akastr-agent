@@ -34,13 +34,34 @@ func lineAt(seconds int, source string, backlog bool) accesslog.Line {
 	return l
 }
 
-// newRecords opens the module on a file system with room to spare, whatever
-// the one the test runs on has.
-func newRecords(dir string) *Records {
+// openRoomy opens the queue in dir on a file system with room to spare,
+// whatever the one the test runs on has.
+func openRoomy(t *testing.T, dir string) *spool {
+	t.Helper()
+	s, err := openSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.free = func(string) (int64, error) { return 1 << 40, nil }
+	return s
+}
+
+// newRecords starts the module with its queue open on a roomy file system.
+func newRecords(t *testing.T, dir string) *Records {
+	t.Helper()
 	r := New(dir)
-	r.free = func(string) (int64, error) { return 1 << 40, nil }
+	r.spool = openRoomy(t, dir)
 	return r
 }
+
+// recordAt is the record of lineAt.
+func recordAt(seconds int, source string) record {
+	return record{At: format(written.Add(time.Duration(seconds) * time.Second)), Email: "ak-a", Source: source,
+		Network: "tcp", Host: "example.com", Port: 443, Outbound: "direct"}
+}
+
+// noBatch is the module with no batch waiting, as a drop finds it.
+func noBatch() bool { return false }
 
 // sent collects what the module publishes.
 type sent []protocol.ReportBody
@@ -83,7 +104,7 @@ func sources(records []map[string]any) string {
 // The first start reads no old line again: there is no record of which were
 // sent.
 func TestRecordsOfLinesAndEndedConnections(t *testing.T) {
-	r := newRecords(t.TempDir())
+	r := newRecords(t, t.TempDir())
 	backlog := line("ak-a", "203.0.113.1:1000")
 	backlog.Backlog = true
 	untimed := line("ak-a", "203.0.113.1:1001")
@@ -125,7 +146,7 @@ func TestRecordsOfLinesAndEndedConnections(t *testing.T) {
 // One batch at a time waits for its acknowledgement and goes again until it
 // comes; a full batch is written and sent at once.
 func TestBatchesWaitForTheirAcknowledgement(t *testing.T) {
-	r := newRecords(t.TempDir())
+	r := newRecords(t, t.TempDir())
 	var lines []accesslog.Line
 	for i := range 2500 {
 		lines = append(lines, line("ak-a", fmt.Sprintf("203.0.113.1:%d", 1000+i)))
@@ -172,7 +193,7 @@ func TestBatchesWaitForTheirAcknowledgement(t *testing.T) {
 // sends it again.
 func TestQueueOutlivesTheProcess(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), Name)
-	r := newRecords(dir)
+	r := newRecords(t, dir)
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false), lineAt(1, "203.0.113.1:2", false)})
 	var out sent
 	r.step(out.publish)
@@ -182,7 +203,7 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 		}
 	}
 	// Restarted without an acknowledgement, and again after one.
-	next := newRecords(dir)
+	next := newRecords(t, dir)
 	next.step(out.publish)
 	if records, _ := decode(t, out[1]); len(out) != 2 || sources(records) != "203.0.113.1:1 203.0.113.1:2" || out[1].ReportID == out[0].ReportID {
 		t.Fatalf("after a restart %d reports: %v", len(out), records)
@@ -193,7 +214,7 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(dir, queueFile)); err != nil || info.Size() != 0 || len(out) != 2 {
 		t.Fatalf("an acknowledged queue holds %v bytes; %d reports", info.Size(), len(out))
 	}
-	last := newRecords(dir)
+	last := newRecords(t, dir)
 	last.step(out.publish)
 	if len(out) != 2 {
 		t.Fatalf("an acknowledged batch went again")
@@ -203,7 +224,7 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 	queue.WriteString(`{"at":"2026-10-26T12:15:08.000000Z","email":"ak-a`)
 	queue.Close()
 	last.spool.close()
-	torn := newRecords(dir)
+	torn := newRecords(t, dir)
 	torn.Lines([]accesslog.Line{lineAt(2, "203.0.113.1:3", false)})
 	torn.step(out.publish)
 	if records, _ := decode(t, out[2]); sources(records) != "203.0.113.1:3" {
@@ -216,14 +237,14 @@ func TestQueueOutlivesTheProcess(t *testing.T) {
 // no longer reaches back that far, the time between is a gap.
 func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 	dir := t.TempDir()
-	r := newRecords(dir)
+	r := newRecords(t, dir)
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false), lineAt(10, "203.0.113.1:2", false)})
 	var out sent
 	r.step(out.publish)
 	r.Acknowledge(out[0].ReportID)
 	r.step(out.publish)
 
-	r = newRecords(dir)
+	r = newRecords(t, dir)
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", true), lineAt(10, "203.0.113.1:2", true), lineAt(20, "203.0.113.1:3", true)})
 	r.Lines([]accesslog.Line{lineAt(30, "203.0.113.1:4", false)})
 	r.step(out.publish)
@@ -235,7 +256,7 @@ func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 	r.step(out.publish)
 
 	// The log's tail now starts after the last line queued.
-	r = newRecords(dir)
+	r = newRecords(t, dir)
 	r.Lines([]accesslog.Line{lineAt(90, "203.0.113.1:5", true), lineAt(95, "203.0.113.1:6", false)})
 	r.step(out.publish)
 	records, gaps = decode(t, out[2])
@@ -244,7 +265,7 @@ func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 		t.Fatalf("read again %v, gaps %v", sources(records), gaps)
 	}
 	// Until Cloud has the gap it goes with every batch, also after a restart.
-	r = newRecords(dir)
+	r = newRecords(t, dir)
 	r.step(out.publish)
 	if records, gaps := decode(t, out[3]); len(records) != 2 || !reflect.DeepEqual(gaps, want) {
 		t.Fatalf("after a restart %v, gaps %v", records, gaps)
@@ -265,7 +286,7 @@ func TestRestartReadsTheLogAgainFromTheLastLineQueued(t *testing.T) {
 // being when its connection ended.
 func TestFullQueueDropsRecordsIntoAGap(t *testing.T) {
 	dir := t.TempDir()
-	r := newRecords(dir)
+	r := newRecords(t, dir)
 	var out sent
 	write := func(from, n int) {
 		var lines []accesslog.Line
@@ -323,35 +344,58 @@ func files(t *testing.T, dir string) map[string][]byte {
 	return out
 }
 
-// An update replaces the process at any point. When it dies just before a
-// step writes, after dropping the oldest records to make room, the next
-// process finds their gap.
-func TestDyingAfterADropKeepsItsGap(t *testing.T) {
-	dir := t.TempDir()
-	r := newRecords(dir)
-	var out sent
-	r.Ended(ledger.Ended{Line: lineAt(0, "203.0.113.1:1000", false), At: written.Add(time.Hour), Up: 1, Down: 1, Requests: 1})
-	var lines []accesslog.Line
-	for i := 1; i < 10; i++ {
-		lines = append(lines, lineAt(i, fmt.Sprintf("203.0.113.1:%d", 1000+i), false))
-	}
-	r.Lines(lines)
-	r.step(out.publish)
-	r.spool.limit = r.spool.size
-	var before map[string][]byte
-	r.spool.free = func(string) (int64, error) { before = files(t, dir); return 1 << 40, nil }
-	r.Lines([]accesslog.Line{lineAt(10, "203.0.113.1:1010", false)})
-	r.step(out.publish)
+// restartFrom copies the files of a queue as they were at one moment into a
+// new directory, as a process that died then left them, and returns the
+// batch the next process reads.
+func restartFrom(t *testing.T, saved map[string][]byte) ([]map[string]any, []gap) {
+	t.Helper()
 	died := t.TempDir()
-	for name, data := range before {
+	for name, data := range saved {
 		os.WriteFile(filepath.Join(died, name), data, 0o600)
 	}
-	next := newRecords(died)
-	next.step(out.publish)
-	records, gaps := decode(t, out[len(out)-1])
-	want := []gap{{StartedAt: "2026-10-26T12:15:08.123456Z", EndedAt: "2026-10-26T13:15:07.123456Z", Reason: backlogFull, Lost: 5}}
-	if sources(records) != "203.0.113.1:1005 203.0.113.1:1006 203.0.113.1:1007 203.0.113.1:1008 203.0.113.1:1009" || !reflect.DeepEqual(gaps, want) {
-		t.Fatalf("after dying before the write %v, gaps %v", sources(records), gaps)
+	s := openRoomy(t, died)
+	defer s.close()
+	raw, gaps, err := s.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []map[string]any
+	for _, line := range raw {
+		var rec map[string]any
+		json.Unmarshal(line, &rec)
+		records = append(records, rec)
+	}
+	return records, gaps
+}
+
+// An update replaces the process at any point. When it dies after the queue
+// dropped its oldest records to make room, before writing, the next process
+// finds their gap, whether or not the queue was moved to the front of its
+// file.
+func TestDyingAfterADropKeepsItsGap(t *testing.T) {
+	dir := t.TempDir()
+	s := openRoomy(t, dir)
+	first := recordAt(0, "203.0.113.1:1000")
+	first.ending = &ending{EndedAt: format(written.Add(time.Hour)), Up: 1, Down: 1, Requests: 1}
+	records := []record{first}
+	for i := 1; i < 10; i++ {
+		records = append(records, recordAt(i, fmt.Sprintf("203.0.113.1:%d", 1000+i)))
+	}
+	s.write(records, nil, time.Time{}, noBatch)
+	s.limit = s.size
+	if err := s.dropOldest(int64(len(encode([]record{recordAt(10, "203.0.113.1:1010")}))), noBatch); err != nil {
+		t.Fatal(err)
+	}
+	dropped := files(t, dir)
+	if err := s.compact(); err != nil {
+		t.Fatal(err)
+	}
+	for _, saved := range []map[string][]byte{dropped, files(t, dir)} {
+		records, gaps := restartFrom(t, saved)
+		want := []gap{{StartedAt: "2026-10-26T12:15:08.123456Z", EndedAt: "2026-10-26T13:15:07.123456Z", Reason: backlogFull, Lost: 5}}
+		if sources(records) != "203.0.113.1:1005 203.0.113.1:1006 203.0.113.1:1007 203.0.113.1:1008 203.0.113.1:1009" || !reflect.DeepEqual(gaps, want) {
+			t.Fatalf("after dying before the write %v, gaps %v", sources(records), gaps)
+		}
 	}
 }
 
@@ -359,36 +403,36 @@ func TestDyingAfterADropKeepsItsGap(t *testing.T) {
 // before saving, the next sends what was written.
 func TestDyingAfterAWriteIntoAnEmptiedQueueSkipsNothing(t *testing.T) {
 	dir := t.TempDir()
-	r := newRecords(dir)
-	var out sent
-	write := func(from, n int) {
-		var lines []accesslog.Line
+	s := openRoomy(t, dir)
+	records := func(from, n int) []record {
+		var out []record
 		for i := range n {
-			lines = append(lines, lineAt(from+i, fmt.Sprintf("203.0.113.1:%d", 1000+from+i), false))
+			out = append(out, recordAt(from+i, fmt.Sprintf("203.0.113.1:%d", 1000+from+i)))
 		}
-		r.Lines(lines)
-		r.step(out.publish)
+		return out
 	}
 	// Two batches, the first acknowledged while the second waited on disk:
 	// the queue's saved start is past the first. The second is acknowledged
 	// as more is made.
-	write(0, 10)
-	write(10, 20)
-	r.Acknowledge(out[len(out)-1].ReportID)
-	r.step(out.publish)
-	r.Acknowledge(out[len(out)-1].ReportID)
-	var saved []byte
-	r.spool.free = func(string) (int64, error) {
-		saved, _ = os.ReadFile(filepath.Join(dir, stateFile))
-		return 1 << 40, nil
+	s.write(records(0, 10), nil, time.Time{}, noBatch)
+	s.next()
+	s.write(records(10, 20), nil, time.Time{}, noBatch)
+	s.ack()
+	s.write(nil, nil, time.Time{}, noBatch)
+	s.next()
+	s.ack()
+	data := encode(records(30, 20))
+	if err := s.makeRoom(int64(len(data)), noBatch); err != nil {
+		t.Fatal(err)
 	}
-	write(30, 20)
-	r.spool.close()
-	os.WriteFile(filepath.Join(dir, stateFile), saved, 0o600)
-	next := newRecords(dir)
-	next.step(out.publish)
-	if records, _ := decode(t, out[len(out)-1]); len(records) != 20 || records[0]["source"] != "203.0.113.1:1030" {
-		t.Fatalf("after dying after the write %d records from %v", len(records), records[0]["source"])
+	saved := files(t, dir)
+	if err := s.append(data); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	saved[queueFile] = files(t, dir)[queueFile]
+	if got, _ := restartFrom(t, saved); len(got) != 20 || got[0]["source"] != "203.0.113.1:1030" {
+		t.Fatalf("after dying after the write %d records from %v", len(got), got[0]["source"])
 	}
 }
 
@@ -396,14 +440,14 @@ func TestDyingAfterAWriteIntoAnEmptiedQueueSkipsNothing(t *testing.T) {
 // records kept in memory while the queue cannot open: all are queued.
 func TestLongReadBackIsQueuedWhole(t *testing.T) {
 	dir := t.TempDir()
-	r := newRecords(dir)
+	r := newRecords(t, dir)
 	var out sent
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false)})
 	r.step(out.publish)
 	r.Acknowledge(out[0].ReportID)
 	r.step(out.publish)
 	r.spool.close()
-	r = newRecords(dir)
+	r = newRecords(t, dir)
 	lines := []accesslog.Line{lineAt(0, "203.0.113.1:1", true)}
 	for i := range maxBuffered + 5000 {
 		lines = append(lines, lineAt(1, fmt.Sprintf("203.0.%d.%d:1000", 1+i/250, 1+i%250), true))
@@ -419,7 +463,7 @@ func TestLongReadBackIsQueuedWhole(t *testing.T) {
 // Turning the module off removes its queue.
 func TestLeftoversRemoveTheQueue(t *testing.T) {
 	stateDir := t.TempDir()
-	r := newRecords(Directory(stateDir))
+	r := newRecords(t, Directory(stateDir))
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false)})
 	var out sent
 	r.step(out.publish)
@@ -439,14 +483,14 @@ func TestLeftoversRemoveTheQueue(t *testing.T) {
 // A batch of the largest records with every gap still fits one protocol
 // message.
 func TestFullBatchFitsOneMessage(t *testing.T) {
-	r := newRecords(t.TempDir())
+	r := newRecords(t, t.TempDir())
 	big := line("ak-"+strings.Repeat("z", 61), "[2001:db8:ffff:ffff:ffff:ffff:ffff:ffff]:65535")
 	big.Dest.Host, big.Outbound = strings.Repeat("a", 255), strings.Repeat("o", maxOutbound)
 	for range maxBatch {
 		r.Ended(ledger.Ended{Line: big, At: written, Up: 1<<53 - 1, Down: 1<<53 - 1, Requests: 1 << 30})
 	}
 	for i := range maxGaps {
-		r.gaps = append(r.gaps, gap{StartedAt: format(written), EndedAt: format(written), Reason: [2]string{logMissed, backlogFull}[i%2], Lost: 1 << 30})
+		r.spool.saved.Gaps = append(r.spool.saved.Gaps, gap{StartedAt: format(written), EndedAt: format(written), Reason: [2]string{logMissed, backlogFull}[i%2], Lost: 1 << 30})
 	}
 	var out sent
 	r.step(out.publish)
@@ -457,22 +501,16 @@ func TestFullBatchFitsOneMessage(t *testing.T) {
 	}
 }
 
-// An acknowledgement can arrive while a step writes to the queue, and two can
-// take effect in one step: the next batch still starts after every record
-// acknowledged, each acknowledgement counts once, and no record is skipped.
+// An acknowledgement can arrive while a step writes to the queue as well as
+// before it: the next batch still starts after every record acknowledged,
+// each acknowledgement counts once, and no record is skipped.
 func TestAcknowledgementsArrivingWhileAStepWrites(t *testing.T) {
-	r := newRecords(t.TempDir())
+	r := newRecords(t, t.TempDir())
 	var out sent
-	whileWriting := false
-	r.free = func(string) (int64, error) {
-		if whileWriting && len(out) > 0 {
-			r.Acknowledge(out[len(out)-1].ReportID)
-		}
-		return 1 << 40, nil
-	}
 	made := 0
 	// Each round makes ten records, then steps with the batch waiting
-	// acknowledged as the step writes ('w'), before it ('b'), or not ('-').
+	// acknowledged once the step wrote, before it sends ('w'), before the
+	// step ('b'), or not ('-').
 	for _, when := range "-wbw-wwb-bw" {
 		var lines []accesslog.Line
 		for range 10 {
@@ -483,9 +521,11 @@ func TestAcknowledgementsArrivingWhileAStepWrites(t *testing.T) {
 		if when == 'b' {
 			r.Acknowledge(out[len(out)-1].ReportID)
 		}
-		whileWriting = when == 'w'
-		r.step(out.publish)
-		whileWriting = false
+		r.flush()
+		if when == 'w' {
+			r.Acknowledge(out[len(out)-1].ReportID)
+		}
+		r.send(out.publish)
 		if s := r.spool; s.saved.Head < 0 || s.saved.Head > s.size {
 			t.Fatalf("queue of %d bytes starts at %d", s.size, s.saved.Head)
 		}
@@ -494,18 +534,24 @@ func TestAcknowledgementsArrivingWhileAStepWrites(t *testing.T) {
 		r.Acknowledge(out[len(out)-1].ReportID)
 		r.step(out.publish)
 	}
-	got := map[string]bool{}
+	// A batch sent again keeps its report ID; a record in two batches was
+	// read again after its acknowledgement.
+	got := map[string]string{}
 	for _, report := range out {
 		records, gaps := decode(t, report)
 		if gaps != nil {
 			t.Fatalf("gaps %v", gaps)
 		}
 		for _, rec := range records {
-			got[rec["source"].(string)] = true
+			source := rec["source"].(string)
+			if id, ok := got[source]; ok && id != report.ReportID {
+				t.Fatalf("record %s sent in two batches", source)
+			}
+			got[source] = report.ReportID
 		}
 	}
 	for i := range made {
-		if source := fmt.Sprintf("203.0.113.1:%d", 1000+i); !got[source] {
+		if source := fmt.Sprintf("203.0.113.1:%d", 1000+i); got[source] == "" {
 			t.Fatalf("record %s never sent", source)
 		}
 	}
