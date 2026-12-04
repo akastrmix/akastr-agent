@@ -1,11 +1,9 @@
 package ipwatch
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 
-	"github.com/akastrmix/akastr-agent/internal/module"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 )
 
@@ -48,27 +46,4 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 		return Config{}, errors.New("ip_watch interval_seconds must be between 10 and 300")
 	}
 	return cfg, nil
-}
-
-// Reporter exposes the monitor to the control connection.
-type Reporter struct{ Monitor *Monitor }
-
-var _ module.Reporter = Reporter{}
-
-func (r Reporter) Run(ctx context.Context, publish module.Publish) error {
-	return r.Monitor.Run(ctx, publish)
-}
-
-func (r Reporter) ControlReady() { r.Monitor.NotifyControlReady() }
-
-func (r Reporter) Acknowledge(reportID string) (bool, error) {
-	return r.Monitor.Acknowledge(reportID)
-}
-
-// UpdateSafe keeps a ChangeIP reconciliation in the process that started it.
-func (r Reporter) UpdateSafe() error {
-	if r.Monitor.reconciling() {
-		return errors.New("ChangeIP reconciliation is pending")
-	}
-	return nil
 }

@@ -29,7 +29,7 @@ import (
 // reportingRuntime is a node whose only reporter is the real IP monitor.
 type reportingRuntime struct {
 	*recordingExecutor
-	reporter ipwatch.Reporter
+	reporter *ipwatch.Monitor
 }
 
 func (r reportingRuntime) Run(ctx context.Context, publish module.Publish, _ desired.Send) error {
@@ -134,7 +134,7 @@ func TestClientReconnectsAndReportsIPAfterHeartbeatFailure(t *testing.T) {
 	client := &Client{
 		endpoint: strings.Replace(server.URL, "http", "ws", 1), identity: credentials,
 		version: "v1.6.1", configurationRevision: 1,
-		runtime: reportingRuntime{recordingExecutor: executor, reporter: ipwatch.Reporter{Monitor: monitor}}, lifecycle: lifecycle.New(),
+		runtime: reportingRuntime{recordingExecutor: executor, reporter: monitor}, lifecycle: lifecycle.New(),
 		heartbeatInterval: 200 * time.Millisecond, heartbeatTimeout: 100 * time.Millisecond,
 		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		running: make(map[string]*lifecycle.Lease), pending: make(map[string]pendingOperation),

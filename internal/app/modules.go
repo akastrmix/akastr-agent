@@ -239,7 +239,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		if err != nil {
 			return err
 		}
-		runtime.reporters = append(runtime.reporters, ipwatch.Reporter{Monitor: monitor})
+		runtime.reporters = append(runtime.reporters, monitor)
 		if m.changeIP != nil {
 			observe := func(ctx context.Context) (netip.Addr, time.Time, error) {
 				observation, err := observer.Observe(ctx, ipwatch.IPv4)

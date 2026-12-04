@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akastrmix/akastr-agent/internal/module"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 	"github.com/akastrmix/akastr-agent/internal/state"
 )
@@ -66,6 +67,8 @@ type Monitor struct {
 	ipv4        familyState
 	ipv6        familyState
 }
+
+var _ module.Reporter = (*Monitor)(nil)
 
 var errTransientMonitor = errors.New("transient IP monitor failure")
 
@@ -135,7 +138,7 @@ func validateMonitorState(persisted monitorState) error {
 	return nil
 }
 
-func (m *Monitor) Run(ctx context.Context, publish func(protocol.ReportBody) error) error {
+func (m *Monitor) Run(ctx context.Context, publish module.Publish) error {
 	if publish == nil {
 		return errors.New("IP report publisher is required")
 	}
@@ -156,7 +159,7 @@ func (m *Monitor) Run(ctx context.Context, publish func(protocol.ReportBody) err
 	return err
 }
 
-func (m *Monitor) runIPv4(ctx context.Context, publish func(protocol.ReportBody) error) error {
+func (m *Monitor) runIPv4(ctx context.Context, publish module.Publish) error {
 	return m.runLoop(ctx, m.wake, m.ipv4Delay, func() error { return m.stepIPv4(ctx, publish) })
 }
 
@@ -169,7 +172,7 @@ func (m *Monitor) ipv4Delay() time.Duration {
 	return m.interval
 }
 
-func (m *Monitor) runIPv6(ctx context.Context, publish func(protocol.ReportBody) error) error {
+func (m *Monitor) runIPv6(ctx context.Context, publish module.Publish) error {
 	return m.runLoop(ctx, m.wakeIPv6, func() time.Duration { return m.interval }, func() error {
 		return m.stepIPv6(ctx, publish)
 	})
@@ -192,9 +195,9 @@ func (m *Monitor) runLoop(ctx context.Context, wake <-chan struct{}, delay func(
 	}
 }
 
-// NotifyControlReady owes each new session the current address: a report that
+// ControlReady owes each new session the current address: a report that
 // was waiting is replaced by a fresh observation.
-func (m *Monitor) NotifyControlReady() {
+func (m *Monitor) ControlReady() {
 	m.mu.Lock()
 	m.ipv4.pending, m.ipv4.announce = nil, true
 	m.ipv6.pending, m.ipv6.announce = nil, true
@@ -304,7 +307,7 @@ func (m *Monitor) Acknowledge(reportID string) (bool, error) {
 	return false, nil
 }
 
-func (m *Monitor) stepIPv4(ctx context.Context, publish func(protocol.ReportBody) error) error {
+func (m *Monitor) stepIPv4(ctx context.Context, publish module.Publish) error {
 	m.mu.Lock()
 	if attempt := m.persisted.ChangeAttempt; attempt != nil && attempt.Outcome != nil {
 		report := outcomeReport(*attempt)
@@ -360,7 +363,7 @@ func (m *Monitor) stepIPv4(ctx context.Context, publish func(protocol.ReportBody
 	return publishReport(publish, *report)
 }
 
-func (m *Monitor) stepIPv6(ctx context.Context, publish func(protocol.ReportBody) error) error {
+func (m *Monitor) stepIPv6(ctx context.Context, publish module.Publish) error {
 	m.mu.Lock()
 	if pending := m.ipv6.pending; pending != nil {
 		m.mu.Unlock()
@@ -412,15 +415,19 @@ func outcomeReport(attempt changeAttempt) protocol.ReportBody {
 	}}
 }
 
-func publishReport(publish func(protocol.ReportBody) error, report protocol.ReportBody) error {
+func publishReport(publish module.Publish, report protocol.ReportBody) error {
 	if err := publish(report); err != nil {
 		return fmt.Errorf("%w: publish %s", errTransientMonitor, report.Kind)
 	}
 	return nil
 }
 
-func (m *Monitor) reconciling() bool {
+// UpdateSafe keeps a ChangeIP reconciliation in the process that started it.
+func (m *Monitor) UpdateSafe() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.persisted.ChangeAttempt != nil
+	if m.persisted.ChangeAttempt != nil {
+		return errors.New("ChangeIP reconciliation is pending")
+	}
+	return nil
 }

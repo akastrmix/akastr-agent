@@ -142,7 +142,7 @@ func TestEverySessionIsToldTheCurrentAddressAndChangesAreResentUntilStored(t *te
 	}
 
 	// A new session gets the address again and waits for it to be stored.
-	monitor.NotifyControlReady()
+	monitor.ControlReady()
 	if monitor.AddressSettled() {
 		t.Fatal("address stayed settled across a new session")
 	}
@@ -181,7 +181,7 @@ func TestChangedAddressDuringChangeIPIsReportedAsItsOutcomeAcrossRestart(t *test
 	if err := monitor.ArmChange(commandID, "8.8.8.8", now); err != nil {
 		t.Fatal(err)
 	}
-	if (Reporter{Monitor: monitor}).UpdateSafe() == nil {
+	if monitor.UpdateSafe() == nil {
 		t.Fatal("update allowed during a ChangeIP reconciliation")
 	}
 	step(t, monitor, sent)
@@ -202,7 +202,7 @@ func TestChangedAddressDuringChangeIPIsReportedAsItsOutcomeAcrossRestart(t *test
 		t.Fatalf("outcome after restart = %#v", resent.reports)
 	}
 	acknowledge(t, reopened, outcome)
-	if (Reporter{Monitor: reopened}).UpdateSafe() != nil {
+	if reopened.UpdateSafe() != nil {
 		t.Fatal("stored outcome still blocks updates")
 	}
 	step(t, reopened, resent)
