@@ -18,9 +18,9 @@ import (
 // its own digest, so a candidate that changes the pin never alters the script
 // used by the deployment it may roll back to.
 const (
-	PinnedCommit  = "0ee5f192fed70c04615852efba0e4b8bd43546c7"
-	PinnedVersion = "0ee5f192fed7"
-	PinnedSHA256  = "9823c560e0d19769eb627329a31cb47da655d087166d86e40d9b6c77bc7f32fb"
+	PinnedCommit  = "625a7750e34ab10f5f70c9f806e654f6d066ad9a"
+	PinnedVersion = "625a7750e34a"
+	PinnedSHA256  = "5dd9e105cbf39bcbcf4143339ae9c2a6335a123690135097847e8b39b9c2a8ea"
 )
 
 // Debian packages that provide requiredCommands. Keep each list on one line:
