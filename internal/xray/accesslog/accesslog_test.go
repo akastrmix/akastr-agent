@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/akastrmix/akastr-agent/internal/panel"
 )
 
 func TestParseAcceptedUserLines(t *testing.T) {
@@ -310,23 +312,38 @@ func TestLocateFollowsTheRunningConfiguration(t *testing.T) {
 
 // Run passes the lines already in the copy and the log, then new ones, on the
 // inbound's port; a line of an inbound the panel added to the running Xray
-// later is not lost. An old line keeps its time; a new line stamped on
-// another clock counts as read now but keeps the time it carries. A line sent
-// to a blackhole outbound is blocked, whatever the outbound is called.
+// later is not lost. Whether an inbound takes TCP or UDP is read from its
+// settings as the panel lists them. An old line keeps its time; a new line
+// stamped on another clock counts as read now but keeps the time it carries.
+// A line sent to a blackhole outbound is blocked, whatever the outbound is
+// called.
 func TestRunPassesLines(t *testing.T) {
 	proc, dir := fakeXray(t, `{"access":"./access.log","maskAddress":""}`)
 	path, copy := filepath.Join(dir, "access.log"), filepath.Join(dir, "3xipl-ap.log")
 	appendTo(t, copy, lineAt("2026/10/12 11:00:00.000000", "inbound-443", "203.0.113.1:1", "ak-a"))
 	appendTo(t, path, lineAt("2026/10/12 11:30:00.000000", "inbound-8443", "203.0.113.2:2", "ak-b")+
 		lineAt("2026/10/12 11:30:00.000000", "inbound-unknown", "203.0.113.3:3", "ak-c")+
-		lineAt("2026/10/12 11:40:00.000000", "inbound-9443", "203.0.113.4:4", "ak-h"))
+		lineAt("2026/10/12 11:40:00.000000", "inbound-9443", "203.0.113.4:4", "ak-h")+
+		lineAt("2026/10/12 11:45:00.000000", "inbound-10443", "203.0.113.5:5", "ak-k"))
 	var mu sync.Mutex
-	inbounds := []Inbound{
-		{Tag: "inbound-443", Protocol: "vless", Port: 443, Transport: "tcp"},
-		{Tag: "inbound-8443", Protocol: "shadowsocks", Port: 8443, Network: "tcp,udp", Transport: "tcp"},
-		{Tag: "inbound-9443", Protocol: "hysteria", Port: 9443, Transport: "hysteria"},
+	vlessTCP := func(tag string, port int) panel.Inbound {
+		return panel.Inbound{Tag: tag, Protocol: "vless", Port: port,
+			Settings:       `{"clients": [], "decryption": "none"}`,
+			StreamSettings: `{"network": "tcp", "security": "reality", "tcpSettings": {"header": {"type": "none"}}}`}
 	}
-	l := newLog(proc, copy, func(context.Context) ([]Inbound, error) {
+	inbounds := []panel.Inbound{
+		vlessTCP("inbound-443", 443),
+		{Tag: "inbound-8443", Protocol: "shadowsocks", Port: 8443,
+			Settings:       `{"method": "2022-blake3-aes-128-gcm", "network": "tcp,udp", "clients": []}`,
+			StreamSettings: `{"network": "tcp"}`},
+		{Tag: "inbound-9443", Protocol: "hysteria", Port: 9443,
+			Settings:       `{"version": 2, "clients": []}`,
+			StreamSettings: `{"network": "hysteria", "security": "tls"}`},
+		{Tag: "inbound-10443", Protocol: "vless", Port: 10443,
+			Settings:       `{"clients": [], "decryption": "none"}`,
+			StreamSettings: `{"network": "kcp", "kcpSettings": {"mtu": 1350}}`},
+	}
+	l := newLog(proc, copy, func(context.Context) ([]panel.Inbound, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(inbounds), nil
@@ -355,10 +372,13 @@ func TestRunPassesLines(t *testing.T) {
 	at := func(h, m, s, ms int) time.Time { return time.Date(2026, 10, 12, h, m, s, ms*1e6, time.Local) }
 	hysteria := line(9443, "203.0.113.4:4", "ak-h", at(11, 40, 0, 0), at(11, 40, 0, 0), true, true)
 	hysteria.TCP = false
+	kcp := line(10443, "203.0.113.5:5", "ak-k", at(11, 45, 0, 0), at(11, 45, 0, 0), true, true)
+	kcp.TCP = false
 	want := []Line{
 		line(443, "203.0.113.1:1", "ak-a", at(11, 0, 0, 0), at(11, 0, 0, 0), true, false),
 		line(8443, "203.0.113.2:2", "ak-b", at(11, 30, 0, 0), at(11, 30, 0, 0), true, true),
 		hysteria,
+		kcp,
 	}
 	if got := next(); !reflect.DeepEqual(got, want) || l.Err() != nil {
 		t.Fatalf("first lines %+v, err %v", got, l.Err())
@@ -366,7 +386,7 @@ func TestRunPassesLines(t *testing.T) {
 	// An inbound added later is known from its first line on.
 	mu.Lock()
 	now = now.Add(30 * time.Second)
-	inbounds = append(inbounds, Inbound{Tag: "inbound-7443", Protocol: "vless", Port: 7443, Transport: "tcp"})
+	inbounds = append(inbounds, vlessTCP("inbound-7443", 7443))
 	mu.Unlock()
 	appendTo(t, path, lineAt("2026/10/12 07:59:59.500000", "inbound-7443", "203.0.113.8:8", "ak-new")+
 		lineAt("2026/10/12 12:00:29.500000", "inbound-443", "203.0.113.9:9", "ak-d")+

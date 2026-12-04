@@ -16,12 +16,15 @@ package accesslog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/akastrmix/akastr-agent/internal/panel"
 )
 
 const (
@@ -89,17 +92,8 @@ type Dest struct {
 	Port          uint16
 }
 
-// Inbound is one of the panel's inbounds: the tag its lines carry, its port
-// and protocol, the network its settings name (such as Shadowsocks'
-// "tcp,udp") and the network of its transport.
-type Inbound struct {
-	Tag, Protocol      string
-	Port               int
-	Network, Transport string
-}
-
 // Inbounds lists the panel's inbounds.
-type Inbounds func(context.Context) ([]Inbound, error)
+type Inbounds func(context.Context) ([]panel.Inbound, error)
 
 // inbound is what a tag stands for.
 type inbound struct {
@@ -109,17 +103,24 @@ type inbound struct {
 	tcp, udp bool
 }
 
-// index maps each inbound's tag to its port and how clients reach it.
-func index(list []Inbound) map[string]inbound {
+// index maps each inbound's tag to its port and how clients reach it: by its
+// protocol, the network of its transport, and the networks its settings name,
+// such as Shadowsocks' "tcp,udp".
+func index(list []panel.Inbound) map[string]inbound {
 	inbounds := map[string]inbound{}
 	for _, ib := range list {
 		if ib.Tag == "" || ib.Port <= 0 || ib.Port > 65535 {
 			continue
 		}
-		udpOnly := strings.HasPrefix(ib.Protocol, "hysteria") || ib.Transport == "kcp" || ib.Transport == "quic"
+		var settings, stream struct {
+			Network string `json:"network"`
+		}
+		_ = json.Unmarshal([]byte(ib.Settings), &settings)
+		_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
+		udpOnly := strings.HasPrefix(ib.Protocol, "hysteria") || stream.Network == "kcp" || stream.Network == "quic"
 		tcp, udp := !udpOnly, udpOnly
-		if ib.Network != "" && !udpOnly {
-			tcp, udp = strings.Contains(ib.Network, "tcp"), strings.Contains(ib.Network, "udp")
+		if settings.Network != "" && !udpOnly {
+			tcp, udp = strings.Contains(settings.Network, "tcp"), strings.Contains(settings.Network, "udp")
 		}
 		inbounds[ib.Tag] = inbound{port: uint16(ib.Port), tcp: tcp, udp: udp}
 	}

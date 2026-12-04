@@ -189,7 +189,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 		// The log is read once, and one account of the connections serves the
 		// snapshot's connection counts, the limiter and the connection records.
-		log := accesslog.New(panel.Inbounds)
+		log := accesslog.New(client.Inbounds)
 		var lines ledger.Log = log
 		var ended func(ledger.Ended)
 		if m.records != nil {

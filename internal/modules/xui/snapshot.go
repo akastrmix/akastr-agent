@@ -11,7 +11,6 @@ import (
 	"github.com/akastrmix/akastr-agent/internal/module"
 	"github.com/akastrmix/akastr-agent/internal/panel"
 	"github.com/akastrmix/akastr-agent/internal/xray"
-	"github.com/akastrmix/akastr-agent/internal/xray/accesslog"
 	"github.com/akastrmix/akastr-agent/internal/xray/ledger"
 	"github.com/akastrmix/akastr-agent/internal/xray/process"
 )
@@ -160,26 +159,6 @@ func (s *snapshots) readPanel(ctx context.Context) (snapshot, error) {
 		}
 	}
 	return result, nil
-}
-
-// Inbounds lists the panel's inbounds for the access log. It reads no
-// traffic, so it does not wait for Apply.
-func (p *Panel) Inbounds(ctx context.Context) ([]accesslog.Inbound, error) {
-	all, err := p.client.Inbounds(ctx)
-	if err != nil {
-		return nil, err
-	}
-	list := make([]accesslog.Inbound, 0, len(all))
-	for _, ib := range all {
-		var settings, stream struct {
-			Network string `json:"network"`
-		}
-		_ = json.Unmarshal([]byte(ib.Settings), &settings)
-		_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
-		list = append(list, accesslog.Inbound{Tag: ib.Tag, Protocol: ib.Protocol, Port: ib.Port,
-			Network: settings.Network, Transport: stream.Network})
-	}
-	return list, nil
 }
 
 // publicConfig keeps what a client needs to connect to an inbound Cloud can
