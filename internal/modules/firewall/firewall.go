@@ -67,6 +67,8 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 // removes it.
 func StateDirectory(stateDir string) string { return filepath.Join(stateDir, Name) }
 
+func stateFile(stateDir string) string { return filepath.Join(StateDirectory(stateDir), "state.json") }
+
 type Firewall struct {
 	host    host
 	file    *state.JSONFile
@@ -99,7 +101,7 @@ func New(stateDir, controlEndpoint string) (*Firewall, error) {
 
 func newFirewall(h host, stateDir string) *Firewall {
 	return &Firewall{
-		host: h, file: state.NewJSONFile(filepath.Join(StateDirectory(stateDir), "state.json")),
+		host: h, file: state.NewJSONFile(stateFile(stateDir)),
 		missing: toolMissing, resolve: lookup, now: time.Now,
 		confirmWindow: confirmWindow, confirmGap: confirmGap,
 		started: make(chan struct{}), state: emptyState(),
@@ -164,17 +166,12 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 		return codeToolMissing
 	}
 	f.current = &t
-	installed, err := f.host.installed(ctx)
-	if err != nil {
-		slog.Warn("firewall table unreadable", "code", codeApplyFailed, "error", err.Error())
-		return codeApplyFailed
-	}
 	if !wantsTable(t.Mode, t.Forwards) {
-		if installed != "" {
-			if err := f.host.load(ctx, remove()); err != nil {
-				slog.Warn("firewall table not removed", "code", codeApplyFailed, "error", err.Error())
-				return codeApplyFailed
-			}
+		// The table goes first; placed then cleans its old connections and
+		// turns forwarding off.
+		if err := removeTable(ctx, f.host); err != nil {
+			slog.Warn("firewall table not removed", "code", codeApplyFailed, "error", err.Error())
+			return codeApplyFailed
 		}
 		code := f.placed(ctx, []Forward{})
 		if f.state.Confirmed != nil || f.state.Candidate != nil {
@@ -182,6 +179,11 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 			code = cmp.Or(code, f.save())
 		}
 		return code
+	}
+	installed, err := f.host.installed(ctx)
+	if err != nil {
+		slog.Warn("firewall table unreadable", "code", codeApplyFailed, "error", err.Error())
+		return codeApplyFailed
 	}
 	f.resolveMissing(ctx, t)
 	forwards, forwardCode := f.openForwarding(ctx, t.Forwards)
@@ -286,18 +288,14 @@ func (f *Firewall) openForwarding(ctx context.Context, wanted []Forward) ([]Forw
 	return wanted, f.save()
 }
 
-// closeForwarding turns IPv4 forwarding off again once no forward is left,
-// only when this Agent turned it on in this run of the machine: a machine
-// that forwarded before (Docker and the like) keeps forwarding.
+// closeForwarding turns IPv4 forwarding off again once no forward is left.
 func (f *Firewall) closeForwarding(ctx context.Context) string {
 	if f.state.ForwardingOpened == "" {
 		return ""
 	}
-	if f.state.ForwardingOpened == f.host.boot() {
-		if err := f.host.setForwarding(ctx, false); err != nil {
-			slog.Warn("IPv4 forwarding not turned back off; retrying with the next target", "error", err.Error())
-			return ""
-		}
+	if err := closeOpenedForwarding(ctx, f.host, f.state.ForwardingOpened); err != nil {
+		slog.Warn("IPv4 forwarding not turned back off; retrying with the next target", "error", err.Error())
+		return ""
 	}
 	f.state.ForwardingOpened = ""
 	return f.save()
@@ -347,20 +345,53 @@ func (f *Firewall) clean(ctx context.Context) string {
 	if len(f.state.Stale) == 0 {
 		return ""
 	}
-	left := []Forward{}
-	for _, old := range f.state.Stale {
-		to := netip.AddrPortFrom(netip.MustParseAddr(old.To), uint16(old.ToPort))
-		if err := f.host.forget(ctx, old.Protocol, old.Port, to); err != nil {
-			slog.Error("old connections of a forward not cleaned; retrying with the next target",
-				"protocol", old.Protocol, "port", old.Port, "error", err.Error())
-			left = append(left, old)
-		}
-	}
+	left := forgetConnections(ctx, f.host, f.state.Stale)
 	if len(left) == len(f.state.Stale) {
 		return ""
 	}
 	f.state.Stale = left
 	return f.save()
+}
+
+// Going back to no table takes three steps, in this order, whether Cloud
+// says off or the module is turned off or uninstalled (Leftovers): the
+// table goes, then the tracked connections it translated, then forwarding.
+// Each caller decides what a failed step means for it.
+
+// removeTable deletes the module's table when there is one.
+func removeTable(ctx context.Context, h host) error {
+	installed, err := h.installed(ctx)
+	if err != nil || installed == "" {
+		return err
+	}
+	return h.load(ctx, remove())
+}
+
+// forgetConnections deletes the tracked connections still going to each old
+// target of forwards, which would keep going there until they end, and
+// returns the targets it could not clean.
+func forgetConnections(ctx context.Context, h host, forwards []Forward) []Forward {
+	left := []Forward{}
+	for _, old := range forwards {
+		to := netip.AddrPortFrom(netip.MustParseAddr(old.To), uint16(old.ToPort))
+		if err := h.forget(ctx, old.Protocol, old.Port, to); err != nil {
+			slog.Error("old connections of a forward not cleaned",
+				"protocol", old.Protocol, "port", old.Port, "error", err.Error())
+			left = append(left, old)
+		}
+	}
+	return left
+}
+
+// closeOpenedForwarding turns IPv4 forwarding off only when this Agent turned
+// it on in this run of the machine, which opened names: a machine that
+// forwarded before (Docker and the like) keeps forwarding, and after a reboot
+// whoever has it on is not this Agent.
+func closeOpenedForwarding(ctx context.Context, h host, opened string) error {
+	if opened == "" || opened != h.boot() {
+		return nil
+	}
+	return h.setForwarding(ctx, false)
 }
 
 // confirm gives Cloud several chances to answer a new connection.

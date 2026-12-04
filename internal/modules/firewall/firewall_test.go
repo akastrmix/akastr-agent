@@ -428,6 +428,59 @@ func TestForwardingIsTurnedOffOnlyWhereTheAgentTurnedItOn(t *testing.T) {
 	}
 }
 
+// Turning the module off or uninstalling takes the node back to no table in
+// the order Cloud's off does, and turns forwarding off only where this Agent
+// turned it on: a machine that forwarded before (Docker) keeps forwarding.
+func TestLeftoversTurnForwardingOffOnlyWhereTheAgentTurnedItOn(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		dir := t.TempDir()
+		h := &fakeHost{ipForward: before}
+		f := newTestFirewall(t, h, dir)
+		started(t, f)
+		if code := apply(t, f, forwarding(target("observe", 22), forward("udp", 34820, "203.0.113.7"))); code != "" {
+			t.Fatalf("before=%v: code %q", before, code)
+		}
+		h.events = nil
+		if err := cleanup(context.Background(), h, func() bool { return false }, dir); err != nil {
+			t.Fatalf("before=%v: cleanup: %v", before, err)
+		}
+		events := "remove"
+		if !before {
+			events += ",forwarding false"
+		}
+		if strings.Join(h.events, ",") != events || h.ipForward != before ||
+			strings.Join(h.forgotten, ",") != "udp/34820->203.0.113.7:34820" {
+			t.Fatalf("before=%v: events %v, ip_forward %v, forgotten %v", before, h.events, h.ipForward, h.forgotten)
+		}
+		if _, err := os.Stat(StateDirectory(dir)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("before=%v: state directory left: %v", before, err)
+		}
+	}
+}
+
+// Most nodes without the module have no nft. Cleaning up there still turns
+// off the forwarding this Agent turned on and removes the state, rather than
+// failing every 30 seconds and failing uninstall.
+func TestLeftoversWithoutNFTStillTurnForwardingOff(t *testing.T) {
+	dir := t.TempDir()
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, dir)
+	started(t, f)
+	if code := apply(t, f, forwarding(target("observe", 22), forward("udp", 34820, "203.0.113.7"))); code != "" || !h.ipForward {
+		t.Fatalf("code %q, ip_forward %v", code, h.ipForward)
+	}
+	loads := len(h.loads)
+	if err := cleanup(context.Background(), h, func() bool { return true }, dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.loads) != loads || h.ipForward {
+		t.Fatalf("nft ran %d times, ip_forward %v", len(h.loads)-loads, h.ipForward)
+	}
+	if _, err := os.Stat(StateDirectory(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state directory left: %v", err)
+	}
+}
+
 func TestForwardingThatCannotBeTurnedOnKeepsTheForwardsTheTableHas(t *testing.T) {
 	h := &fakeHost{setFails: true}
 	f := newTestFirewall(t, h, t.TempDir())
