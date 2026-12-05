@@ -13,7 +13,7 @@
 ## 2. 做法
 
 1. **脚本以 `nobody`（uid/gid 65534，Debian 自带）运行**：只在启动脚本的子进程上设 `SysProcAttr.Credential`（并清空附加组），Agent 本身仍是 root。脚本副本改为 0644，`nobody` 才读得到（Agent 的 `UMask=0077` 让它默认是 0600）。效果：读不到 root 专有的 Agent 身份、slot 配置与状态目录；Agent service 的 `ProtectSystem=strict` 等加固仍随子进程生效，`nobody` 也写不了 Agent 的可写目录；超时仍按进程组终止（root 可以终止 `nobody` 的进程）。
-2. **relay 只转发到公网地址**：请求的目标必须是公网 IPv4/IPv6（`internal/netpolicy`），否则回 SOCKS5 “规则不允许”（0x02），不连上游。脚本用 `socks5://`，域名由 curl 在 Runner 本地解析，relay 只会收到 IP；收到域名一律拒绝。
+2. **relay 只转发到公网地址**：只接受 SOCKS5 的 IPv4、IPv6 二进制地址类型（脚本用 `socks5://`，域名由 curl 在 Runner 本地解析），目标必须是公网地址（`internal/netpolicy`）且不是任务里的目标 IPv4，否则回 SOCKS5 “规则不允许”（0x02），不连上游；转发用校验过的地址。（不接受域名类型与拒绝目标 IPv4 两点来自 Codex 审查 v1.32.7：域名类型里写数字或带作用域的 IPv6 文本可绕过公网判断；目标经自己的代理连自己的公网 IPv4 会走回环、绕过防火墙。）
 3. **规矩：Runner 只开在没有客户的机器上**。`nobody` 仍连得上本机只监听回环、不要密码的服务（3x-ui 的 Xray API），在没有客户的机器上这无关紧要。写进 INSTALLATION.md 的 IPQuality Runner 一节。
 
 ## 3. 测试

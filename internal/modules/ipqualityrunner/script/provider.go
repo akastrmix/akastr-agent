@@ -101,7 +101,8 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 		return Result{Code: "script_start_failed", CheckedAt: checkedAt}
 	}
 	defer os.Remove(scriptPath)
-	proxyAddress := net.JoinHostPort(expected.String(), fmt.Sprint(request.ProxyPort))
+	upstream := netip.AddrPortFrom(expected, uint16(request.ProxyPort))
+	proxyAddress := upstream.String()
 	before, err := observeProxyIPv4(ctx, proxyAddress, profile)
 	if err != nil {
 		return Result{Code: "proxy_preflight_failed", CheckedAt: checkedAt}
@@ -111,7 +112,7 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 	}
 	runContext, cancel := context.WithTimeout(ctx, p.config.Timeout)
 	defer cancel()
-	relay, err := startSOCKSRelay(runContext, proxyAddress, profile)
+	relay, err := startSOCKSRelay(runContext, upstream, profile)
 	if err != nil {
 		return Result{Code: "proxy_relay_failed", IPv4Before: before, CheckedAt: checkedAt}
 	}

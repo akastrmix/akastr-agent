@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,13 +101,15 @@ func TestScriptRunsAsNobody(t *testing.T) {
 // Through the target's proxy the script must not reach the target's own
 // services, such as an Xray API that needs no password.
 func TestRelayRefusesNonPublicDestinations(t *testing.T) {
-	relay, err := startSOCKSRelay(context.Background(), "127.0.0.1:1", Profile{Username: "u", Password: "p"})
+	// Refused requests never reach the upstream, so it is never dialled.
+	relay, err := startSOCKSRelay(context.Background(), netip.MustParseAddrPort("1.1.1.1:1080"), Profile{Username: "u", Password: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer relay.Close()
 	for name, request := range map[string][]byte{
 		"loopback": {5, 1, 0, 1, 127, 0, 0, 1, 0, 80},
+		"target":   {5, 1, 0, 1, 1, 1, 1, 1, 0, 80},
 		"private":  {5, 1, 0, 1, 10, 0, 0, 1, 0, 80},
 		"ipv6":     append(append([]byte{5, 1, 0, 4}, net.IPv6loopback...), 0, 80),
 		"name":     append(append([]byte{5, 1, 0, 3, 9}, "localhost"...), 0, 80),
@@ -129,7 +132,7 @@ func TestRelayRefusesNonPublicDestinations(t *testing.T) {
 			if _, err := connection.Write(request); err != nil {
 				t.Fatal(err)
 			}
-			// 2 is "not allowed by ruleset"; reaching the closed upstream would give 1.
+			// 2 is "not allowed by ruleset"; a dialled upstream would answer otherwise.
 			if _, err := io.ReadFull(connection, reply); err != nil || reply[1] != 2 {
 				t.Fatalf("reply = %v, error = %v", reply, err)
 			}

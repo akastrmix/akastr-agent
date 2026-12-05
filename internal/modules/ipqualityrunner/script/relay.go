@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"strconv"
 	"sync"
 	"time"
 
@@ -22,7 +21,9 @@ type socksRelay struct {
 	wait     sync.WaitGroup
 }
 
-func startSOCKSRelay(parent context.Context, upstream string, credentials Profile) (*socksRelay, error) {
+// startSOCKSRelay listens for the script on a random local port and connects
+// its requests through upstream, the target's SOCKS5 proxy.
+func startSOCKSRelay(parent context.Context, upstream netip.AddrPort, credentials Profile) (*socksRelay, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("listen local SOCKS relay: %w", err)
@@ -58,7 +59,7 @@ func (r *socksRelay) Close() {
 	r.wait.Wait()
 }
 
-func relayConnection(ctx context.Context, client net.Conn, upstream string, credentials Profile) error {
+func relayConnection(ctx context.Context, client net.Conn, upstream netip.AddrPort, credentials Profile) error {
 	_ = client.SetDeadline(time.Now().Add(30 * time.Second))
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(client, header); err != nil || header[0] != 5 || header[1] == 0 {
@@ -85,24 +86,20 @@ func relayConnection(ctx context.Context, client net.Conn, upstream string, cred
 	if _, err := io.ReadFull(client, request); err != nil || request[0] != 5 || request[1] != 1 || request[2] != 0 {
 		return errors.New("invalid SOCKS connect request")
 	}
-	host, err := readSOCKSHost(client, request[3])
+	destination, err := readSOCKSDestination(client, request[3])
 	if err != nil {
+		_, _ = client.Write(refused)
 		return err
 	}
-	portBytes := make([]byte, 2)
-	if _, err := io.ReadFull(client, portBytes); err != nil {
-		return err
-	}
-	// The script must not reach the target's own services through its proxy.
-	// curl resolves names itself (socks5://), so a name never comes here.
-	if address, err := netip.ParseAddr(host); err != nil ||
+	// The script must not reach the target's own services through its proxy:
+	// neither on loopback or private addresses nor on the target's IPv4.
+	if address := destination.Addr(); address == upstream.Addr() ||
 		!netpolicy.IsPublicIPv4(address) && !netpolicy.IsPublicIPv6(address) {
-		_, _ = client.Write([]byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0})
-		return errors.New("SOCKS destination is not a public address")
+		_, _ = client.Write(refused)
+		return errors.New("SOCKS destination is not a public address other than the target's")
 	}
-	destination := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(portBytes))))
 	base := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-	dialer, err := xproxy.SOCKS5("tcp", upstream, &xproxy.Auth{
+	dialer, err := xproxy.SOCKS5("tcp", upstream.String(), &xproxy.Auth{
 		User: credentials.Username, Password: credentials.Password,
 	}, base)
 	if err != nil {
@@ -112,7 +109,7 @@ func relayConnection(ctx context.Context, client net.Conn, upstream string, cred
 	if !ok {
 		return errors.New("upstream SOCKS dialer has no context support")
 	}
-	upstreamConnection, err := contextDialer.DialContext(ctx, "tcp", destination)
+	upstreamConnection, err := contextDialer.DialContext(ctx, "tcp", destination.String())
 	if err != nil {
 		_, _ = client.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
 		return err
@@ -132,31 +129,25 @@ func relayConnection(ctx context.Context, client net.Conn, upstream string, cred
 	return nil
 }
 
-func readSOCKSHost(reader io.Reader, addressType byte) (string, error) {
+// refused is the SOCKS5 reply "connection not allowed by ruleset".
+var refused = []byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0}
+
+// readSOCKSDestination reads an IPv4 or IPv6 destination and its port. curl
+// resolves names itself (socks5://), so a name is refused, never passed on.
+func readSOCKSDestination(reader io.Reader, addressType byte) (netip.AddrPort, error) {
+	var size int
 	switch addressType {
 	case 1:
-		value := make([]byte, 4)
-		if _, err := io.ReadFull(reader, value); err != nil {
-			return "", err
-		}
-		return net.IP(value).String(), nil
-	case 3:
-		length := []byte{0}
-		if _, err := io.ReadFull(reader, length); err != nil || length[0] == 0 {
-			return "", errors.New("invalid SOCKS domain length")
-		}
-		value := make([]byte, int(length[0]))
-		if _, err := io.ReadFull(reader, value); err != nil {
-			return "", err
-		}
-		return string(value), nil
+		size = 4
 	case 4:
-		value := make([]byte, 16)
-		if _, err := io.ReadFull(reader, value); err != nil {
-			return "", err
-		}
-		return net.IP(value).String(), nil
+		size = 16
 	default:
-		return "", errors.New("unsupported SOCKS address type")
+		return netip.AddrPort{}, errors.New("SOCKS destination is not an IP address")
 	}
+	value := make([]byte, size+2)
+	if _, err := io.ReadFull(reader, value); err != nil {
+		return netip.AddrPort{}, err
+	}
+	address, _ := netip.AddrFromSlice(value[:size])
+	return netip.AddrPortFrom(address.Unmap(), binary.BigEndian.Uint16(value[size:])), nil
 }
