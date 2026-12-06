@@ -113,7 +113,9 @@ var _ module.Queries = (*Runner)(nil)
 // New returns a runner that starts scripts once swept closes: the sweeper has
 // stopped what an earlier process left running. identityDir holds the node's
 // key, which lets anyone act as this node towards Cloud; no diagnosis needs
-// it, so scripts never see it.
+// it, so it is hidden from paths, where a careless search would print it. A
+// script bent on it could still open it by file handle (CAP_DAC_READ_SEARCH),
+// but whoever sends scripts already reaches production as root (ADR 0102).
 func New(swept <-chan struct{}, identityDir string) *Runner {
 	return &Runner{swept: swept, identityDir: identityDir, timeLimit: timeLimit, localBlock: localBlock}
 }
@@ -243,8 +245,9 @@ func (r *Runner) sandboxArguments(unit, script string, probePort int) []string {
 	runtimeMax := strconv.Itoa(int((r.timeLimit + runtimeMargin) / time.Second))
 	arguments := []string{
 		// Not --quiet: systemd-run ends stderr with how the unit ended. Its exit
-		// code alone makes a script killed by a signal (255) or for memory, or
-		// a sandbox that never started (2xx), look like the script's own.
+		// code alone makes a script killed by a signal (255, but 0 for SIGTERM)
+		// or for memory, or a sandbox that never started (2xx), look like the
+		// script's own.
 		"--pipe", "--wait", "--collect", "--service-type=exec",
 		"--unit=" + unit, "--description=akastr-diagnostics",
 		"--property=DynamicUser=yes",
