@@ -230,7 +230,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 	}
 	if m.diagnostics != nil {
-		runtime.addQueries(diagnostics.New(sweeper.Done()))
+		runtime.addQueries(diagnostics.New(sweeper.Done(), filepath.Dir(paths.IdentityFile)))
 	}
 	if m.ipWatch != nil {
 		observer := ipwatch.New()

@@ -1,16 +1,18 @@
 // Package diagnostics runs a script that an operator sends through Cloud in a
 // throwaway systemd sandbox that can read the node but change nothing: the
 // file system is read-only and temporary files go to memory, the script
-// runs as a transient user whose only privilege is reading every file, it can
-// write neither to the journal nor to local ports (the 3x-ui Xray API needs no
-// password), and the unit with every process it started is gone when the
-// script ends. The answer is sent once and never stored; logs name the
-// script, never its output (Cloud ADR 0102).
+// runs as a transient user whose only privilege is reading every file but the
+// node's identity, it can write neither to the journal nor to local ports (the
+// 3x-ui Xray API needs no password), and the unit with every process it
+// started is gone when the script ends. The answer is sent once and never
+// stored; logs name the script, never its output (Cloud ADR 0102).
 //
 // Units outside this process: one per running script, named unitPrefix plus
-// the request ID. The session ending or the time limit stops it; a process
-// replaced by an update or a crash leaves it to the Sweeper of the next
-// process, and RuntimeMaxSec ends it even if no Agent runs again.
+// the request ID. The session ending or the time limit stops it. A process
+// that stops, is replaced by an update or crashes may leave it running (on a
+// stop systemd signals systemd-run too, which returns without stopping the
+// unit): the Sweeper of the next process stops it, and RuntimeMaxSec ends it
+// even if no Agent runs again. The script only reads, so this is accepted.
 package diagnostics
 
 import (
@@ -97,9 +99,10 @@ type Result struct {
 
 // Runner answers diagnostics.run, one script at a time.
 type Runner struct {
-	swept      <-chan struct{}
-	timeLimit  time.Duration
-	localBlock []string
+	swept       <-chan struct{}
+	identityDir string
+	timeLimit   time.Duration
+	localBlock  []string
 
 	mu      sync.Mutex
 	running bool
@@ -108,9 +111,11 @@ type Runner struct {
 var _ module.Queries = (*Runner)(nil)
 
 // New returns a runner that starts scripts once swept closes: the sweeper has
-// stopped what an earlier process left running.
-func New(swept <-chan struct{}) *Runner {
-	return &Runner{swept: swept, timeLimit: timeLimit, localBlock: localBlock}
+// stopped what an earlier process left running. identityDir holds the node's
+// key, which lets anyone act as this node towards Cloud; no diagnosis needs
+// it, so scripts never see it.
+func New(swept <-chan struct{}, identityDir string) *Runner {
+	return &Runner{swept: swept, identityDir: identityDir, timeLimit: timeLimit, localBlock: localBlock}
 }
 
 func (r *Runner) Types() (string, string) { return RequestType, ResultType }
@@ -169,7 +174,7 @@ func (r *Runner) run(ctx context.Context, request Request) (Result, bool) {
 	unit := unitPrefix + request.RequestID + ".service"
 	slog.Info("diagnostics script started", "request_id", request.RequestID, "script", request.Script)
 	stdout, stderr := &capped{limit: maxStream}, &capped{limit: maxStream}
-	command := exec.Command(systemdRun, sandboxArguments(unit, request.Script, r.timeLimit, r.localBlock, probePort)...)
+	command := exec.Command(systemdRun, r.sandboxArguments(unit, request.Script, probePort)...)
 	command.Stdout, command.Stderr = stdout, stderr
 	// systemd-run returning ends the wait for output even if the unit is not gone.
 	command.WaitDelay = 10 * time.Second
@@ -234,10 +239,13 @@ func reached(probe net.Listener) bool {
 // sandboxArguments is the whole sandbox. The script reaches bash through the
 // environment: systemd expands variables in command arguments, never in
 // environment values.
-func sandboxArguments(unit, script string, limit time.Duration, block []string, probePort int) []string {
-	runtimeMax := strconv.Itoa(int((limit + runtimeMargin) / time.Second))
+func (r *Runner) sandboxArguments(unit, script string, probePort int) []string {
+	runtimeMax := strconv.Itoa(int((r.timeLimit + runtimeMargin) / time.Second))
 	arguments := []string{
-		"--quiet", "--pipe", "--wait", "--collect", "--service-type=exec",
+		// Not --quiet: systemd-run ends stderr with how the unit ended. Its exit
+		// code alone makes a script killed by a signal (255) or for memory, or
+		// a sandbox that never started (2xx), look like the script's own.
+		"--pipe", "--wait", "--collect", "--service-type=exec",
 		"--unit=" + unit, "--description=akastr-diagnostics",
 		"--property=DynamicUser=yes",
 		"--property=NoNewPrivileges=yes",
@@ -256,6 +264,7 @@ func sandboxArguments(unit, script string, limit time.Duration, block []string, 
 		"--property=PrivateDevices=yes",
 		// Reading the journal stays possible; writing to it would outlive the unit.
 		"--property=InaccessiblePaths=-/run/systemd/journal",
+		"--property=InaccessiblePaths=-" + r.identityDir,
 		"--property=RuntimeMaxSec=" + runtimeMax,
 		// Nothing a read-only script does needs a graceful stop.
 		"--property=TimeoutStopSec=5s",
@@ -264,7 +273,7 @@ func sandboxArguments(unit, script string, limit time.Duration, block []string, 
 		"--property=TasksMax=64",
 		"--setenv=" + scriptVariable + "=" + script,
 	}
-	arguments = append(arguments, block...)
+	arguments = append(arguments, r.localBlock...)
 	return append(arguments, "/bin/bash", "-c", probeAndRun, "akastr-diagnostics", strconv.Itoa(probePort))
 }
 

@@ -6,12 +6,14 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/akastrmix/akastr-agent/internal/layout"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 )
 
@@ -45,6 +47,7 @@ func TestSandboxReadsButChangesNothingAndLeavesNothing(t *testing.T) {
 	marker := "akastr-diagnostics-test-" + protocol.NewUUID()
 	script := `
 head -c1 /etc/shadow >/dev/null && echo read-ok
+test -e ` + layout.Default().IdentityFile + ` || echo identity-hidden
 touch /etc/` + marker + ` 2>/dev/null || echo write-denied
 touch /var/lib/` + marker + ` 2>/dev/null || echo state-denied
 kill -0 1 2>/dev/null || echo signal-denied
@@ -63,13 +66,14 @@ exit 3`
 	if result.Code != "completed" || result.ExitCode == nil || *result.ExitCode != 3 {
 		t.Fatalf("result=%+v", summary(result))
 	}
-	for _, want := range []string{"read-ok", "write-denied", "state-denied", "signal-denied", "local-port-denied",
-		"tmp-closed", "temp-in-memory", "shm-writable", "temp-private", "journal-write-denied", "journal-read-ok"} {
+	for _, want := range []string{"read-ok", "identity-hidden", "write-denied", "state-denied", "signal-denied",
+		"local-port-denied", "tmp-closed", "temp-in-memory", "shm-writable", "temp-private", "journal-write-denied",
+		"journal-read-ok"} {
 		if !strings.Contains(result.Stdout, want) {
 			t.Errorf("stdout lacks %q", want)
 		}
 	}
-	if !result.StdoutTruncated || len(result.Stdout) != maxStream || result.Stderr != "to-stderr\n" {
+	if !result.StdoutTruncated || len(result.Stdout) != maxStream || !strings.Contains(result.Stderr, "\nto-stderr\n") {
 		t.Errorf("output limits not applied: %+v", summary(result))
 	}
 	for _, path := range []string{"/etc/" + marker, "/var/lib/" + marker, "/tmp/" + marker, "/dev/shm/" + marker,
@@ -155,7 +159,7 @@ func sandboxRunner(t *testing.T) *Runner {
 	requireSandbox(t)
 	swept := make(chan struct{})
 	close(swept)
-	return New(swept)
+	return New(swept, filepath.Dir(layout.Default().IdentityFile))
 }
 
 func requireSandbox(t *testing.T) {
