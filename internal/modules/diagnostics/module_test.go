@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/akastrmix/akastr-agent/internal/layout"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 )
 
@@ -47,7 +46,7 @@ func TestSandboxReadsButChangesNothingAndLeavesNothing(t *testing.T) {
 	marker := "akastr-diagnostics-test-" + protocol.NewUUID()
 	script := `
 head -c1 /etc/shadow >/dev/null && echo read-ok
-test -e ` + layout.Default().IdentityFile + ` || echo identity-hidden
+test -e ` + filepath.Join(runner.identityDir, "identity.json") + ` || echo identity-hidden
 touch /etc/` + marker + ` 2>/dev/null || echo write-denied
 touch /var/lib/` + marker + ` 2>/dev/null || echo state-denied
 kill -0 1 2>/dev/null || echo signal-denied
@@ -159,7 +158,17 @@ func sandboxRunner(t *testing.T) *Runner {
 	requireSandbox(t)
 	swept := make(chan struct{})
 	close(swept)
-	return New(swept, filepath.Dir(layout.Default().IdentityFile))
+	// A stand-in identity outside /tmp, which the sandbox closes anyway, so
+	// only the identity block can hide it, on any machine.
+	identityDir, err := os.MkdirTemp("/run", "akastr-diagnostics-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(identityDir) })
+	if err := os.WriteFile(filepath.Join(identityDir, "identity.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return New(swept, identityDir)
 }
 
 func requireSandbox(t *testing.T) {

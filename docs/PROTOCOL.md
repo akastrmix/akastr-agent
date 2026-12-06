@@ -256,8 +256,8 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 |---|---|
 | `request_id` | 与请求相同 |
 | `code` | `completed`（脚本已结束，见 `exit_code`）、`timed_out`（到 5 分钟被停掉）、`busy`（已有脚本在运行）、`sandbox_unavailable`（沙盒连上了本机端口，或上一进程的单元尚未停掉；脚本没有运行）、`start_failed`（`systemd-run` 无法启动或探测端口无法监听） |
-| `exit_code` | `completed` 时为 `systemd-run` 的退出码：脚本自己结束时即 bash 的退出码，被信号终止为 255，沙盒没能启动为 systemd 的 2xx 码，异常结束的原因见 `stderr` 末尾；`systemd-run` 本身被信号终止时为 null。其他为 null |
-| `stdout`、`stderr` | UTF-8 文本，无效字节替换为 U+FFFD；`stderr` 开头和末尾另有 `systemd-run` 写的单元名与结束结果（`Finished with result: …`）；各取前 256 KiB，整条消息超过 1 MiB 时继续截短较长的一个 |
+| `exit_code` | `completed` 时为 `systemd-run` 的退出码：脚本自己结束时即 bash 的退出码，被信号终止为 255，沙盒没能启动为 systemd 的 2xx 码，单元没能建立为 1，异常结束的原因见 `stderr` 末尾；`systemd-run` 本身被信号终止时为 null。其他为 null |
+| `stdout`、`stderr` | UTF-8 文本，无效字节替换为 U+FFFD；`stderr` 开头和末尾另有 `systemd-run` 写的单元名与结束结果（`Finished with result: …`，`stderr` 被截短时随之截掉）；各取前 256 KiB，整条消息超过 1 MiB 时继续截短较长的一个 |
 | `stdout_truncated`、`stderr_truncated` | 对应输出是否被截短 |
 | `duration_ms` | 脚本运行时长，未运行为 0 |
 
