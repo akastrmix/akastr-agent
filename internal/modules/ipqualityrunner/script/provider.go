@@ -22,7 +22,10 @@ import (
 	xproxy "golang.org/x/net/proxy"
 )
 
-const maxOutputBytes = 2 * 1024 * 1024
+const (
+	maxOutputBytes    = 2 * 1024 * 1024
+	maxReportURLBytes = 2048
+)
 
 var reportURLPattern = regexp.MustCompile(`(?i)https://report\.check\.place/[A-Za-z0-9._~!$&'()*+,;=:@%/?#-]+`)
 
@@ -125,6 +128,9 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 	var processError error
 	select {
 	case processError = <-done:
+		// What the script left running in the background goes with it: it
+		// would outlive this run and could use the relays of later ones.
+		terminateProcess(process)
 	case <-runContext.Done():
 		terminateProcess(process)
 		<-done
@@ -152,8 +158,9 @@ func interpretScriptOutput(output *limitedBuffer, processError error) (string, s
 	if output.overflow {
 		return "", "script_output_too_large"
 	}
+	// Cloud takes no longer URL, and the result has to fit the journal.
 	reportURL := reportURLPattern.FindString(output.buffer.String())
-	if reportURL != "" {
+	if reportURL != "" && len(reportURL) <= maxReportURLBytes {
 		return reportURL, ""
 	}
 	if processError != nil {
