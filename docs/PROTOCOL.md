@@ -103,7 +103,7 @@ Runner 同一时间只执行一个 command，Cloud 只把检测派给空闲的 R
 
 本地 relay 只监听 `127.0.0.1` 的随机端口，并使用 payload 中的登录连接上游 SOCKS5。脚本结束后 Runner 再做 postflight；代理地址改变、预期 IPv4 过期或 checksum 不一致都会失败。
 
-只有精确来源 `https://report.check.place/...`、无用户信息和显式端口、不超过 2048 字节的 URL 加成功 postflight 才是 `report_ready`，即使官方 IPv4-only Bash 进程返回非零；非零且无报告 URL 是 `script_failed`。输出上限为 2 MiB，超限返回 `script_output_too_large`。
+只有输出中最后一个精确来源 `https://report.check.place/...`、无用户信息和显式端口、不超过 1024 字节的 URL 加成功 postflight 才是 `report_ready`，即使官方 IPv4-only Bash 进程返回非零；非零且无报告 URL 是 `script_failed`。输出上限为 2 MiB，超限返回 `script_output_too_large`。
 
 ## 目标状态
 

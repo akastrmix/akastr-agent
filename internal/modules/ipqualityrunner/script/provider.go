@@ -24,7 +24,7 @@ import (
 
 const (
 	maxOutputBytes    = 2 * 1024 * 1024
-	maxReportURLBytes = 2048
+	maxReportURLBytes = 1024
 )
 
 var reportURLPattern = regexp.MustCompile(`(?i)https://report\.check\.place/[A-Za-z0-9._~!$&'()*+,;=:@%/?#-]+`)
@@ -120,6 +120,9 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 	output := &limitedBuffer{limit: maxOutputBytes}
 	process.Stdout = output
 	process.Stderr = io.Discard
+	// A background process still holding the output, possibly outside the
+	// process group, would otherwise keep Wait and the Runner's only slot.
+	process.WaitDelay = 5 * time.Second
 	if err := process.Start(); err != nil {
 		return Result{Code: "script_start_failed", IPv4Before: before, CheckedAt: checkedAt}
 	}
@@ -158,10 +161,13 @@ func interpretScriptOutput(output *limitedBuffer, processError error) (string, s
 	if output.overflow {
 		return "", "script_output_too_large"
 	}
-	// Cloud takes no longer URL, and the result has to fit the journal.
-	reportURL := reportURLPattern.FindString(output.buffer.String())
-	if reportURL != "" && len(reportURL) <= maxReportURLBytes {
-		return reportURL, ""
+	// The script prints its link last, after a report whose text comes from
+	// the data sources. A link too long for the journal (JSON writes each &
+	// as six bytes) is not the script's.
+	if found := reportURLPattern.FindAllString(output.buffer.String(), -1); len(found) > 0 {
+		if reportURL := found[len(found)-1]; len(reportURL) <= maxReportURLBytes {
+			return reportURL, ""
+		}
 	}
 	if processError != nil {
 		return "", "script_failed"
