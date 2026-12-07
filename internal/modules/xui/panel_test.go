@@ -130,6 +130,11 @@ func (p *fakePanel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, list)
 	case path == "panel/api/inbounds/addClient":
 		c := sent()
+		// As in 3x-ui, an email names one client in the whole panel.
+		if p.stats[c["email"].(string)] != nil {
+			w.Write([]byte(`{"success":false,"msg":"Duplicate email"}`))
+			return
+		}
 		ib := p.inbound(body.ID)
 		ib.clients = append(ib.clients, c)
 		p.stats[c["email"].(string)] = &fakeStat{enable: c["enable"] == true}
@@ -305,6 +310,26 @@ func TestLastClientIsDisabledInsteadOfDeleted(t *testing.T) {
 	}
 	if writes := fake.takeWrites(); strings.Join(writes, ",") != "add ak-new,delete ak-only" {
 		t.Fatalf("writes %v", writes)
+	}
+}
+
+// An add the panel keeps refusing, here because another inbound still holds
+// the email, must not keep a removed or disabled client serving.
+func TestRefusedAddStillTakesAccessAway(t *testing.T) {
+	kept := owned("ak-kept")
+	fake := newFakePanel(
+		vlessInbound(1,
+			map[string]any{"id": protocol.NewUUID(), "email": "ak-gone", "enable": true},
+			map[string]any{"id": kept.Credential, "email": "ak-kept", "enable": true, "flow": visionFlow, "totalGB": float64(0), "expiryTime": float64(0)}),
+		vlessInbound(2, map[string]any{"id": protocol.NewUUID(), "email": "ak-moved", "enable": false}))
+	panel := startPanel(t, fake)
+	kept.Enable = false
+	codes, _ := panel.Apply(context.Background(), targets(t, map[string][]Client{"1": {owned("ak-moved"), kept}}))
+	if codes["1"] != "xui_write_failed" {
+		t.Fatalf("codes %v", codes)
+	}
+	if fake.client(1, "ak-gone") != nil || fake.client(1, "ak-kept")["enable"] != false {
+		t.Fatalf("writes %v", fake.takeWrites())
 	}
 }
 

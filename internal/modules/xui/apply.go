@@ -296,11 +296,35 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 			return nil, errors.New("xui_client_conflict")
 		}
 	}
-	var actions []action
-
-	// New clients go in before old ones go out, so a new client replaces an
-	// inbound's last one in a single pass.
+	// Writes stop at the first failure, and an add can keep failing (its email
+	// held by another inbound): what takes access away goes first, adds last.
+	var actions, adds []action
 	remaining := len(s.Clients)
+	var unwanted []string
+	for email := range owned {
+		if !targetHas(target, email) {
+			unwanted = append(unwanted, email)
+		}
+	}
+	sort.Strings(unwanted)
+	// last is an unwanted client the panel cannot delete yet: an inbound's
+	// last client. Disabled, it serves nobody; once a new client is in, it goes.
+	last := ""
+	for _, email := range unwanted {
+		c := owned[email]
+		if remaining > 1 {
+			actions = append(actions, action{kind: "delete", identity: email})
+			remaining--
+			continue
+		}
+		last = email
+		if c["enable"] != false {
+			updated := maps.Clone(c)
+			updated["enable"] = false
+			actions = append(actions, action{kind: "update", identity: identity(c), client: updated})
+		}
+	}
+
 	for _, t := range target.Clients {
 		enable := t.Enable && (t.TotalBytes == 0 || used[t.Email] < t.TotalBytes)
 		fields := map[string]any{
@@ -316,8 +340,7 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 			for key, value := range fields {
 				client[key] = value
 			}
-			actions = append(actions, action{kind: "add", client: client})
-			remaining++
+			adds = append(adds, action{kind: "add", client: client})
 			continue
 		}
 		updated := maps.Clone(current)
@@ -337,27 +360,9 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 			actions = append(actions, action{kind: "update", identity: identity(current), client: updated})
 		}
 	}
-
-	var unwanted []string
-	for email := range owned {
-		if !targetHas(target, email) {
-			unwanted = append(unwanted, email)
-		}
-	}
-	sort.Strings(unwanted)
-	for _, email := range unwanted {
-		c := owned[email]
-		if remaining > 1 {
-			actions = append(actions, action{kind: "delete", identity: email})
-			remaining--
-			continue
-		}
-		// The panel refuses to delete an inbound's last client; disabled, it serves nobody.
-		if c["enable"] != false {
-			updated := maps.Clone(c)
-			updated["enable"] = false
-			actions = append(actions, action{kind: "update", identity: identity(c), client: updated})
-		}
+	actions = append(actions, adds...)
+	if last != "" && len(adds) > 0 {
+		actions = append(actions, action{kind: "delete", identity: last})
 	}
 	return actions, nil
 }
