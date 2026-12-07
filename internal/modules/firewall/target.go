@@ -134,9 +134,6 @@ func decodeTarget(raw []byte) (Target, error) {
 	if err := decoder.Decode(&t); err != nil || decoder.More() {
 		return Target{}, errInvalid
 	}
-	if t.Forwards == nil {
-		t.Forwards = []Forward{}
-	}
 	// Every nested object must carry all of its fields, so a missing list
 	// never reads as an empty one.
 	if err := requireNested(object); err != nil {

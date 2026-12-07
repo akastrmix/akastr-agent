@@ -94,16 +94,6 @@ func (f *JSONFile) Save(value any) error {
 	return f.syncDirectory(directory)
 }
 
-func (f *JSONFile) Remove() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if err := os.Remove(f.path); err != nil {
-		return fmt.Errorf("remove state file: %w", err)
-	}
-	return f.syncDirectory(filepath.Dir(f.path))
-}
-
 func syncDirectory(directory string) error {
 	directoryHandle, err := os.Open(directory)
 	if err != nil {

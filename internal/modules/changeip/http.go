@@ -50,7 +50,6 @@ func newHTTPProvider(url, token string, timeout time.Duration) (*httpProvider, e
 }
 
 func (p *httpProvider) Run(ctx context.Context) Result {
-	startedAt := p.now().UTC()
 	runContext, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	// The URL and bearer token reach curl through its stdin config, never argv or disk.
@@ -70,16 +69,15 @@ func (p *httpProvider) Run(ctx context.Context) Result {
 	process.Stdout = body
 	process.Stderr = statusOutput
 	if err := process.Start(); err != nil {
-		return p.result(TriggerFailed, CodeRequestFailed, -1, startedAt)
+		return p.result(TriggerFailed, CodeRequestFailed)
 	}
 	done := make(chan error, 1)
 	go func() { done <- process.Wait() }()
 	select {
 	case waitError := <-done:
 		status := strings.TrimSpace(statusOutput.String())
-		exitCode := process.ProcessState.ExitCode()
-		state, code := classify(waitError, exitCode, status)
-		result := p.result(state, code, exitCode, startedAt)
+		state, code := classify(waitError, process.ProcessState.ExitCode(), status)
+		result := p.result(state, code)
 		if code == CodeHTTPStatusNot200 {
 			result.Reply = reply(status, body, p.token)
 		}
@@ -91,7 +89,7 @@ func (p *httpProvider) Run(ctx context.Context) Result {
 		if ctx.Err() != nil {
 			code = CodeCancelled
 		}
-		return p.result(TriggerUnknown, code, process.ProcessState.ExitCode(), startedAt)
+		return p.result(TriggerUnknown, code)
 	}
 }
 
@@ -156,9 +154,6 @@ func (b *headBuffer) Write(p []byte) (int, error) {
 
 func (b *headBuffer) String() string { return string(b.data) }
 
-func (p *httpProvider) result(state TriggerState, code string, exitCode int, startedAt time.Time) Result {
-	return Result{
-		State: state, Code: code, ExitCode: exitCode,
-		StartedAt: startedAt, FinishedAt: p.now().UTC(),
-	}
+func (p *httpProvider) result(state TriggerState, code string) Result {
+	return Result{State: state, Code: code, FinishedAt: p.now().UTC()}
 }

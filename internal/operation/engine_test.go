@@ -30,12 +30,12 @@ func TestEnginePersistsMutexAndTerminalHistory(t *testing.T) {
 		t.Fatalf("reopened active = %#v", reopened.Snapshot().Active)
 	}
 	now = now.Add(time.Minute)
-	finished, err := reopened.Finish("op-001", StatusSucceeded, "changed")
+	finished, err := reopened.FinishWithResult("op-001", StatusSucceeded, "changed", nil)
 	if err != nil {
-		t.Fatalf("Finish() error = %v", err)
+		t.Fatalf("FinishWithResult() error = %v", err)
 	}
 	if finished.FinishedAt == nil || !finished.FinishedAt.Equal(now) {
-		t.Fatalf("Finish() record = %#v", finished)
+		t.Fatalf("FinishWithResult() record = %#v", finished)
 	}
 
 	final := openTestEngine(t, statePath, 16, clock).Snapshot()
@@ -50,7 +50,7 @@ func TestEngineRejectsDuplicateOperationID(t *testing.T) {
 	if _, err := engine.Begin("op-001", "changeip", "target-network"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.Finish("op-001", StatusFailed, "provider_failed"); err != nil {
+	if _, err := engine.FinishWithResult("op-001", StatusFailed, "provider_failed", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := engine.Begin("op-001", "changeip", "target-network"); !errors.Is(err, ErrDuplicate) {
@@ -65,7 +65,7 @@ func TestEngineBoundsRecentHistory(t *testing.T) {
 		if _, err := engine.Begin(id, "changeip", "target-network"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Finish(id, StatusSucceeded, "changed"); err != nil {
+		if _, err := engine.FinishWithResult(id, StatusSucceeded, "changed", nil); err != nil {
 			t.Fatal(err)
 		}
 	}

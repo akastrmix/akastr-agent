@@ -108,7 +108,6 @@ func TestOperationLeaseBlocksUpdateUntilExecutionFinishes(t *testing.T) {
 	}
 	offer := protocol.OperationOffer{
 		CommandID: "123e4567-e89b-42d3-a456-426614174002",
-		NotBefore: time.Now().Add(-time.Second), ExpiresAt: time.Now().Add(time.Minute),
 	}
 	lease, _ := gate.TryOperation()
 	client.pending[offer.CommandID] = pendingOperation{offer: offer, lease: lease}
@@ -286,7 +285,6 @@ func TestAcceptedAckGatesExecution(t *testing.T) {
 	}
 	first := protocol.OperationOffer{
 		CommandID: "123e4567-e89b-42d3-a456-426614174000",
-		ExpiresAt: time.Now().Add(time.Minute),
 	}
 	firstLease, _ := client.lifecycle.TryOperation()
 	client.pending[first.CommandID] = pendingOperation{offer: first, lease: firstLease}
@@ -316,23 +314,6 @@ func TestAcceptedAckGatesExecution(t *testing.T) {
 	}
 }
 
-// A node clock behind Cloud's used to reject a due offer and end the session.
-func TestOfferAheadOfTheNodeClockKeepsTheSession(t *testing.T) {
-	client := &Client{
-		runtime:   holdingRuntime{},
-		lifecycle: lifecycle.New(), running: map[string]*lifecycle.Lease{},
-		pending: map[string]pendingOperation{},
-	}
-	err := client.acceptOffer(t.Context(), nil, protocol.OperationOffer{
-		CommandID:   "123e4567-e89b-42d3-a456-426614174009",
-		CommandType: "changeip.execute",
-		NotBefore:   time.Now().Add(time.Minute), ExpiresAt: time.Now().Add(2 * time.Minute),
-	})
-	if err != nil {
-		t.Fatalf("acceptOffer() error = %v", err)
-	}
-}
-
 func TestOfferWaitsWhileItsModuleIsNotAccepting(t *testing.T) {
 	client := &Client{
 		runtime:   holdingRuntime{},
@@ -342,7 +323,6 @@ func TestOfferWaitsWhileItsModuleIsNotAccepting(t *testing.T) {
 	err := client.acceptOffer(t.Context(), nil, protocol.OperationOffer{
 		CommandID:   "123e4567-e89b-42d3-a456-426614174005",
 		CommandType: "changeip.execute",
-		NotBefore:   time.Now().Add(-time.Second), ExpiresAt: time.Now().Add(time.Minute),
 	})
 	if err != nil {
 		t.Fatalf("acceptOffer() error = %v", err)
@@ -371,7 +351,6 @@ func TestOfferDuringAutomaticUpdateIsDeferredWithoutClosingTheSession(t *testing
 	err := client.acceptOffer(t.Context(), nil, protocol.OperationOffer{
 		CommandID:   "123e4567-e89b-42d3-a456-426614174007",
 		CommandType: "ipquality.execute",
-		NotBefore:   time.Now().Add(-time.Second), ExpiresAt: time.Now().Add(time.Minute),
 	})
 	if err != nil {
 		t.Fatalf("offer during update closed the session: %v", err)
@@ -389,34 +368,8 @@ func TestOfferForDisabledModuleClosesTheSession(t *testing.T) {
 	err := client.acceptOffer(t.Context(), nil, protocol.OperationOffer{
 		CommandID:   "123e4567-e89b-42d3-a456-426614174006",
 		CommandType: "changeip.execute",
-		NotBefore:   time.Now().Add(-time.Second), ExpiresAt: time.Now().Add(time.Minute),
 	})
 	if err == nil || !strings.Contains(err.Error(), "not enabled") {
 		t.Fatalf("acceptOffer() error = %v", err)
-	}
-}
-
-func TestAcceptedAckExecutesAfterOfferExpiry(t *testing.T) {
-	executor := &recordingExecutor{executed: make(chan string, 1)}
-	client := &Client{
-		runtime: executor, lifecycle: lifecycle.New(), running: map[string]*lifecycle.Lease{},
-		pending: map[string]pendingOperation{},
-	}
-	offer := protocol.OperationOffer{
-		CommandID: "123e4567-e89b-42d3-a456-426614174004",
-		NotBefore: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(-time.Second),
-	}
-	lease, _ := client.lifecycle.TryOperation()
-	client.pending[offer.CommandID] = pendingOperation{offer: offer, lease: lease}
-	client.handleAcceptedAck(t.Context(), protocol.AcceptedAckBody{
-		CommandID: offer.CommandID, Accepted: true,
-	})
-	select {
-	case commandID := <-executor.executed:
-		if commandID != offer.CommandID {
-			t.Fatalf("executed %s", commandID)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Cloud-accepted expired offer was not executed")
 	}
 }

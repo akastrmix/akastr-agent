@@ -48,7 +48,6 @@ func newCommandProvider(program string, timeout time.Duration) (*commandProvider
 }
 
 func (p *commandProvider) Run(ctx context.Context) Result {
-	startedAt := p.now().UTC()
 	runContext, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
@@ -58,7 +57,7 @@ func (p *commandProvider) Run(ctx context.Context) Result {
 	process.Stderr = io.Discard
 	configureProcess(process)
 	if err := process.Start(); err != nil {
-		return Result{State: TriggerFailed, Code: CodeStartFailed, ExitCode: -1, StartedAt: startedAt, FinishedAt: p.now().UTC()}
+		return Result{State: TriggerFailed, Code: CodeStartFailed, FinishedAt: p.now().UTC()}
 	}
 
 	done := make(chan error, 1)
@@ -68,7 +67,7 @@ func (p *commandProvider) Run(ctx context.Context) Result {
 
 	select {
 	case waitError := <-done:
-		return resultFromWait(waitError, process, startedAt, p.now().UTC())
+		return resultFromWait(waitError, p.now().UTC())
 	case <-runContext.Done():
 		terminateProcess(process)
 		<-done
@@ -76,26 +75,19 @@ func (p *commandProvider) Run(ctx context.Context) Result {
 		if ctx.Err() != nil {
 			code = CodeCancelled
 		}
-		return Result{State: TriggerUnknown, Code: code, ExitCode: exitCode(process), StartedAt: startedAt, FinishedAt: p.now().UTC()}
+		return Result{State: TriggerUnknown, Code: code, FinishedAt: p.now().UTC()}
 	}
 }
 
-func resultFromWait(waitError error, process *exec.Cmd, startedAt, finishedAt time.Time) Result {
+func resultFromWait(waitError error, finishedAt time.Time) Result {
 	if waitError == nil {
-		return Result{State: TriggerConfirmed, Code: CodeCompleted, ExitCode: 0, StartedAt: startedAt, FinishedAt: finishedAt}
+		return Result{State: TriggerConfirmed, Code: CodeCompleted, FinishedAt: finishedAt}
 	}
 	// Only a status the program returned itself says it did not trigger. One
 	// killed by a signal may have changed the network before it stopped.
 	var exit *exec.ExitError
 	if errors.As(waitError, &exit) && exit.ExitCode() > 0 {
-		return Result{State: TriggerFailed, Code: CodeExitedNonZero, ExitCode: exit.ExitCode(), StartedAt: startedAt, FinishedAt: finishedAt}
+		return Result{State: TriggerFailed, Code: CodeExitedNonZero, FinishedAt: finishedAt}
 	}
-	return Result{State: TriggerUnknown, Code: CodeTerminated, ExitCode: exitCode(process), StartedAt: startedAt, FinishedAt: finishedAt}
-}
-
-func exitCode(process *exec.Cmd) int {
-	if process.ProcessState == nil {
-		return -1
-	}
-	return process.ProcessState.ExitCode()
+	return Result{State: TriggerUnknown, Code: CodeTerminated, FinishedAt: finishedAt}
 }

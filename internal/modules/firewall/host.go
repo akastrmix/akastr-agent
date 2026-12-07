@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,7 +92,7 @@ func toolMissing() bool {
 func (s *system) run(ctx context.Context, stdin string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, s.nft[0], append(clone(s.nft[1:]), args...)...)
+	command := exec.CommandContext(ctx, s.nft[0], append(slices.Clone(s.nft[1:]), args...)...)
 	if stdin != "" {
 		command.Stdin = strings.NewReader(stdin)
 	}
@@ -102,8 +103,6 @@ func (s *system) run(ctx context.Context, stdin string, args ...string) ([]byte,
 	}
 	return stdout.Bytes(), nil
 }
-
-func clone(s []string) []string { return append([]string(nil), s...) }
 
 func firstLine(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
@@ -218,10 +217,6 @@ func (s *system) load(ctx context.Context, script string) error {
 	return err
 }
 
-func (s *system) listSet(ctx context.Context, name string) ([]byte, error) {
-	return s.run(ctx, "", "-j", "list", "set", "inet", Table, name)
-}
-
 func (s *system) conntrackMax() (int64, bool) {
 	return readNumber(filepath.Join(s.proc, "sys/net/netfilter/nf_conntrack_max"))
 }
@@ -250,7 +245,7 @@ func (s *system) raiseConntrack(ctx context.Context, limit int64) error {
 		{modprobe, "nf_conntrack"},
 		{sysctl, "-w", "net.netfilter.nf_conntrack_max=" + strconv.FormatInt(limit, 10)},
 	} {
-		if err := exec.CommandContext(ctx, systemdRun, append(clone(unit), command...)...).Run(); err != nil {
+		if err := exec.CommandContext(ctx, systemdRun, append(slices.Clone(unit), command...)...).Run(); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(command[0]), err)
 		}
 	}

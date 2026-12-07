@@ -31,7 +31,6 @@ const (
 
 type Observation struct {
 	Address    netip.Addr
-	Source     string
 	ObservedAt time.Time
 }
 
@@ -78,7 +77,7 @@ func (o *Observer) Observe(ctx context.Context, family Family) (Observation, err
 	for _, candidate := range sources {
 		address, err := o.fetch(ctx, client, candidate, family)
 		if err == nil {
-			return Observation{Address: address, Source: candidate.url, ObservedAt: o.clock().UTC()}, nil
+			return Observation{Address: address, ObservedAt: o.clock().UTC()}, nil
 		}
 		if ctx.Err() != nil {
 			return Observation{}, ctx.Err()

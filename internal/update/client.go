@@ -33,7 +33,6 @@ const (
 var (
 	semanticVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	sha256Hex       = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	stableCode      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 type CheckRequest struct {
@@ -108,7 +107,7 @@ type Client struct {
 
 // Check reports the last update failure, if any, and returns the current target.
 func (c Client) Check(ctx context.Context, controlEndpoint string, credentials identity.Identity, version string, revision int64, errorCode string) (Target, error) {
-	if errorCode != "" && !stableCode.MatchString(errorCode) {
+	if errorCode != "" && !protocol.StableCode(errorCode) {
 		return Target{}, errors.New("update error code is invalid")
 	}
 	endpoint, ok := protocol.ControlHTTPS(controlEndpoint, "/internal/agents/maintenance")

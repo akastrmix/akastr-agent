@@ -81,7 +81,6 @@ meta l4proto != { tcp, udp, icmp, ipv6-icmp } update @h_proto { meta l4proto cou
 // without replacing it: the target's address sets, and the forwarding members
 // that follow every target on their own.
 type rendered struct {
-	mode       string
 	digest     string
 	rules      string
 	members    map[string][]string
@@ -99,7 +98,7 @@ type placement struct {
 // render turns a target into rules. resolved holds each domain's last
 // addresses; a domain without any adds nobody.
 func render(t Target, resolved map[string][]netip.Addr, p placement) rendered {
-	r := rendered{mode: t.Mode, members: map[string][]string{}, forwarding: forwardingMembers(p)}
+	r := rendered{members: map[string][]string{}, forwarding: forwardingMembers(p)}
 	if t.Mode != modeOff {
 		r.members = members(t, resolved)
 	}

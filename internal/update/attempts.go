@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/akastrmix/akastr-agent/internal/layout"
+	"github.com/akastrmix/akastr-agent/internal/protocol"
 	"github.com/akastrmix/akastr-agent/internal/state"
 )
 
@@ -36,7 +37,7 @@ func loadAttempts(path string) (attemptRecord, error) {
 	if !found {
 		return attemptRecord{Schema: 1}, nil
 	}
-	if record.Schema != 1 || record.Attempts < 0 || (record.LastError != "" && !stableCode.MatchString(record.LastError)) {
+	if record.Schema != 1 || record.Attempts < 0 || (record.LastError != "" && !protocol.StableCode(record.LastError)) {
 		return attemptRecord{}, errors.New("update attempt record is invalid")
 	}
 	return record, nil
@@ -61,7 +62,7 @@ func RecordCandidateFailure(paths layout.Layout, target, code string) error {
 	if err != nil {
 		return err
 	}
-	if record.Target != target || !stableCode.MatchString(code) {
+	if record.Target != target || !protocol.StableCode(code) {
 		return errors.New("candidate failure does not match the recorded attempt")
 	}
 	record.LastError = code

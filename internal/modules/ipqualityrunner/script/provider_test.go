@@ -26,9 +26,7 @@ func TestNewRejectsMissingRuntimeDependency(t *testing.T) {
 	t.Setenv("PATH", directory)
 
 	_, err := New(Config{
-		ScriptPath:    scriptPath,
-		Timeout:       time.Minute,
-		ScriptVersion: "test", ExpectedSHA256Hex: hex.EncodeToString(digest[:]),
+		ScriptPath: scriptPath, Timeout: time.Minute, ExpectedSHA256Hex: hex.EncodeToString(digest[:]),
 	})
 	if err == nil || !strings.Contains(err.Error(), "required command") {
 		t.Fatalf("New() error = %v, want missing runtime dependency", err)

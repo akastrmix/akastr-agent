@@ -38,7 +38,7 @@ func TestObserveFallsBackAndReturnsPublicIPv4(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Observe() error = %v", err)
 	}
-	if observation.Address != netip.MustParseAddr("8.8.8.8") || observation.Source != valid.URL || !observation.ObservedAt.Equal(now) {
+	if observation.Address != netip.MustParseAddr("8.8.8.8") || !observation.ObservedAt.Equal(now) {
 		t.Fatalf("Observe() = %#v", observation)
 	}
 }

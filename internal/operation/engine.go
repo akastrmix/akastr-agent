@@ -135,10 +135,6 @@ func (e *Engine) Begin(operationID, kind, exclusiveGroup string) (Record, error)
 	return record, nil
 }
 
-func (e *Engine) Finish(operationID string, status Status, terminalCode string) (Record, error) {
-	return e.FinishWithResult(operationID, status, terminalCode, nil)
-}
-
 func (e *Engine) FinishWithResult(operationID string, status Status, terminalCode string, terminalResult json.RawMessage) (Record, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

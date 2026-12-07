@@ -36,7 +36,6 @@ type Profile struct {
 type Config struct {
 	ScriptPath        string
 	Timeout           time.Duration
-	ScriptVersion     string
 	ExpectedSHA256Hex string
 }
 
@@ -62,9 +61,6 @@ type Result struct {
 func New(config Config) (*Provider, error) {
 	if config.Timeout < time.Minute || config.Timeout > 30*time.Minute {
 		return nil, errors.New("IPQuality timeout must be between 1 and 30 minutes")
-	}
-	if config.ScriptVersion == "" {
-		return nil, errors.New("IPQuality script version is required")
 	}
 	provider := &Provider{config: config, now: time.Now}
 	if err := verifyDependencies(); err != nil {

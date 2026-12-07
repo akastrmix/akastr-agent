@@ -31,8 +31,7 @@ type Handler struct {
 // New runs the pinned script kept under the Agent root.
 func New(root string) (*Handler, error) {
 	provider, err := script.New(script.Config{
-		ScriptPath: script.PinnedPath(root), Timeout: runTimeout,
-		ScriptVersion: script.PinnedVersion, ExpectedSHA256Hex: script.PinnedSHA256,
+		ScriptPath: script.PinnedPath(root), Timeout: runTimeout, ExpectedSHA256Hex: script.PinnedSHA256,
 	})
 	if err != nil {
 		return nil, err

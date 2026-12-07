@@ -63,7 +63,4 @@ func TestJSONFilePropagatesDirectorySyncFailure(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("renamed state file missing after directory sync failure: %v", err)
 	}
-	if err := file.Remove(); !errors.Is(err, want) {
-		t.Fatalf("Remove() error = %v, want %v", err, want)
-	}
 }

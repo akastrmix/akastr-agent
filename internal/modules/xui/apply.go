@@ -166,7 +166,7 @@ func (p *Panel) converge(ctx context.Context, ib panel.Inbound, target Target, n
 	if err != nil {
 		return false, err
 	}
-	if named && p.resetsDue(ib, target) {
+	if named && p.resetsDue(target) {
 		if err := p.reset(ctx, &ib, target); err != nil {
 			return false, err
 		}
@@ -203,7 +203,7 @@ func hasClients(ib panel.Inbound) bool {
 	return json.Unmarshal([]byte(ib.Settings), &s) == nil && len(s.Clients) > 0
 }
 
-func (p *Panel) resetsDue(ib panel.Inbound, target Target) bool {
+func (p *Panel) resetsDue(target Target) bool {
 	for _, c := range target.Clients {
 		if c.ResetSeq > p.state.reset(c.Email) {
 			return true

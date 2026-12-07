@@ -55,12 +55,9 @@ type AgentIDBody struct {
 
 // OperationOffer carries a payload that the module owning CommandType validates.
 type OperationOffer struct {
-	CommandID      string
-	CommandType    string
-	PayloadVersion int
-	Payload        json.RawMessage
-	NotBefore      time.Time
-	ExpiresAt      time.Time
+	CommandID   string
+	CommandType string
+	Payload     json.RawMessage
 }
 
 type operationOfferBody struct {
@@ -129,10 +126,7 @@ func DecodeOperationOffer(envelope Envelope) (OperationOffer, error) {
 	if !stableToken.MatchString(body.CommandType) {
 		return OperationOffer{}, errors.New("operation type is invalid")
 	}
-	return OperationOffer{
-		CommandID: body.CommandID, CommandType: body.CommandType, PayloadVersion: body.PayloadVersion,
-		Payload: body.Payload, NotBefore: body.NotBefore, ExpiresAt: body.ExpiresAt,
-	}, nil
+	return OperationOffer{CommandID: body.CommandID, CommandType: body.CommandType, Payload: body.Payload}, nil
 }
 
 // DecodeKnown decodes a JSON object that may omit fields but not add unknown ones.
