@@ -117,7 +117,8 @@ func (c cli) api(ctx context.Context, p xrayRun, input []byte, command string, a
 func (c cli) test(ctx context.Context, p xrayRun, config []byte) error {
 	_, err := c.run(ctx, p, config, "run", "-test", "-c", "stdin:")
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	// Killed when ctx ended, it exits with -1 and judged nothing.
+	if errors.As(err, &exit) && exit.ExitCode() > 0 {
 		return errInvalid
 	}
 	return err
