@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"sort"
 	"strconv"
@@ -314,7 +315,7 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 		}
 		// The panel refuses to delete an inbound's last client; disabled, it serves nobody.
 		if c["enable"] != false {
-			updated := clone(c)
+			updated := maps.Clone(c)
 			updated["enable"] = false
 			actions = append(actions, action{kind: "update", identity: identity(c), client: updated})
 		}
@@ -338,7 +339,7 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 			actions = append(actions, action{kind: "add", client: client})
 			continue
 		}
-		updated := clone(current)
+		updated := maps.Clone(current)
 		changed := false
 		for key, value := range fields {
 			if !sameValue(current[key], value) {
@@ -381,13 +382,4 @@ func sameValue(current, want any) bool {
 		return false
 	}
 	return reflect.DeepEqual(current, want)
-}
-
-// clone copies a client so fields the module does not manage are kept as they are.
-func clone(c map[string]any) map[string]any {
-	copied := make(map[string]any, len(c))
-	for key, value := range c {
-		copied[key] = value
-	}
-	return copied
 }
