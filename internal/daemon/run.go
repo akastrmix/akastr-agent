@@ -35,6 +35,8 @@ func Run(ctx context.Context, options Options) error {
 	logger := options.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+		// The modules log through the default logger: one format in the journal.
+		slog.SetDefault(logger)
 	}
 	model, err := app.Load(options.ConfigPath)
 	if err != nil {

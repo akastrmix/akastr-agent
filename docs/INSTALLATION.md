@@ -215,7 +215,7 @@ curl -fsSL https://github.com/akastrmix/akastr-agent/releases/download/<版本>/
 | `http_status_not_200` / `exited_nonzero` | 服务商返回非 `200`，或固定程序非零退出；先修复 provider，Agent 不把它当成已触发。前者会附上服务商的回复，管理员在节点任务记录里可以看到 |
 | IPQuality 脚本校验失败 | 停止安装；不要更改 checksum 或使用浮动在线脚本 |
 | `proxy_preflight_failed` / `proxy_postflight_failed` | 检查目标 SOCKS5 host、端口、凭据和代理稳定性，不要打印密码 |
-| `runner_busy` | Runner 单执行槽正忙，应由主控排队 |
+| `operation_busy` | 同组已有一条命令在执行（只在管理员放弃已接单的命令后出现）；这条命令未执行，按普通失败重新派发即可 |
 | enrollment 返回 `agent_node_busy` / HTTP 409 | 主控仍有 pending、offered、accepted command 或 active ChangeIP session；等待其终结后重新运行同一安装命令 |
 | enrollment 返回 `agent_release_required` | 安装命令引用的 binary 不是主控当前批准 release；回后台重新获取命令 |
 | enrollment 返回 `agent_configuration_stale` | 配置在本次注册期间又被修改；重新运行同一条后台一键命令以取得最新 revision |
