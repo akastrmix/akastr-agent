@@ -103,7 +103,9 @@ func classify(waitError error, exitCode int, status string) (TriggerState, strin
 	if len(status) == 3 && status != "000" && status[0] >= '1' && status[0] <= '5' {
 		return TriggerFailed, CodeHTTPStatusNot200
 	}
-	if exitCode == 6 || exitCode == 7 || exitCode == 35 {
+	// curl failed to resolve, connect, finish the TLS handshake or verify the
+	// certificate: the request was never sent.
+	if exitCode == 6 || exitCode == 7 || exitCode == 35 || exitCode == 60 {
 		return TriggerFailed, CodeRequestFailed
 	}
 	return TriggerUnknown, CodeTriggerOutcomeUnknown
