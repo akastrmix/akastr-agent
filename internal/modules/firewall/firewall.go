@@ -81,8 +81,11 @@ type Firewall struct {
 
 	mu    sync.Mutex
 	state persisted
-	// current is Cloud's newest target; its domains are the ones resolved.
+	// current is Cloud's newest target; its domains are the ones reported.
 	current *Target
+	// unsaved is set while state differs from the file: a restart would
+	// restore the file's.
+	unsaved bool
 }
 
 var (
@@ -145,6 +148,12 @@ func (f *Firewall) Apply(ctx context.Context, targets map[string]json.RawMessage
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	code := f.apply(ctx, target)
+	if f.unsaved {
+		// State that could not be written is written by the next target: that
+		// one may find nothing left to change, yet a restart would restore
+		// what the file still holds.
+		code = cmp.Or(code, f.save())
+	}
 	switch {
 	case code == "":
 		return nil, nil
@@ -455,7 +464,9 @@ func (f *Firewall) raiseConntrack(ctx context.Context) string {
 
 func (f *Firewall) save() string {
 	f.state.prune(f.current, f.state.Confirmed, f.state.Candidate)
-	if err := f.file.Save(f.state); err != nil {
+	err := f.file.Save(f.state)
+	f.unsaved = err != nil
+	if err != nil {
 		slog.Error("firewall state not saved", "code", codeStateFailed, "error", err.Error())
 		return codeStateFailed
 	}
@@ -561,25 +572,32 @@ func (f *Firewall) start(ctx context.Context) {
 	}
 }
 
-// refresh resolves every domain again and updates the members in place.
+// refresh resolves every domain again and updates the members in place. The
+// table holds the confirmed target, which is not Cloud's newest while that one
+// failed; the newest one's domains are resolved too, for the status and its
+// next install.
 func (f *Firewall) refresh(ctx context.Context) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t := f.current
-	if t == nil {
-		t = f.state.Confirmed
+	var domains []string
+	for _, t := range []*Target{f.state.Confirmed, f.current} {
+		if t != nil && t.Mode != modeOff {
+			domains = append(domains, t.domains()...)
+		}
 	}
-	if t == nil || t.Mode == modeOff || len(t.domains()) == 0 {
-		return
-	}
+	slices.Sort(domains)
 	changed := false
-	for _, domain := range t.domains() {
+	for _, domain := range slices.Compact(domains) {
 		changed = f.resolveOne(ctx, domain) || changed
 	}
 	if !changed {
 		return
 	}
 	_ = f.save()
+	t := f.state.Confirmed
+	if t == nil || t.Mode == modeOff {
+		return
+	}
 	r := render(*t, f.state.resolved(), f.placement(f.state.Forwards))
 	installed, err := f.host.installed(ctx)
 	if _, digest, ok := parseMarker(installed); err != nil || !ok || digest != r.digest {
