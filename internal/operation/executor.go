@@ -84,9 +84,9 @@ func (e *Executor) execute(ctx context.Context, offer protocol.OperationOffer, g
 	}
 	if err != nil {
 		active, found := e.engine.Active(offer.CommandID)
-		// Another command of this process holds the group, which happens only after Cloud
-		// gave up on an accepted one. This one does not run; nothing is journaled, so
-		// Cloud's next offer of it, if any, is decided afresh.
+		// Another command of this process holds the group, which Cloud never dispatches
+		// normally. This one does not run; nothing is journaled, so Cloud's next offer
+		// of it, if any, is decided afresh.
 		if !found && errors.Is(err, ErrConflict) {
 			return handler.Failed(offer, "operation_busy"), nil
 		}

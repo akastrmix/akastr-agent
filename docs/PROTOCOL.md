@@ -84,7 +84,7 @@ Agent 在进程没有准备替换为更新候选时发送 `operation.accepted`�
 
 offer 和 result 都可能重复。相同 `command_id` 的本地终态只会重放，不会再次执行。
 
-每种 command 属于一个本地 exclusive group（`changeip.execute` 为 `target-network`，`ipquality.execute` 为 `ipquality-runner`）。组内已有另一条 command 在执行时，新的一条不执行、不写入本地 journal，直接以 `failed`、code `operation_busy` 和该类型的结果字段回复；连接与进程照常，Cloud 按普通失败处理。Cloud 正常不会这样派发，只在管理员放弃已接单的 command 后可能出现。payload 不得选择 program、argv、shell fragment、文件或任意 URL。凭据只允许下面列出的 IPQuality 临时登录，不得将面板账号密码放入 offer。
+每种 command 属于一个本地 exclusive group（`changeip.execute` 为 `target-network`，`ipquality.execute` 为 `ipquality-runner`）。组内已有另一条 command 在执行时，新的一条不执行、不写入本地 journal，直接以 `failed`、code `operation_busy` 和该类型的结果字段回复；连接与进程照常，Cloud 按普通失败处理。Cloud 正常不会这样派发。payload 不得选择 program、argv、shell fragment、文件或任意 URL。凭据只允许下面列出的 IPQuality 临时登录，不得将面板账号密码放入 offer。
 
 ### `changeip.execute`
 
