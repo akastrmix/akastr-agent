@@ -298,7 +298,46 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 	}
 	var actions []action
 
+	// New clients go in before old ones go out, so a new client replaces an
+	// inbound's last one in a single pass.
 	remaining := len(s.Clients)
+	for _, t := range target.Clients {
+		enable := t.Enable && (t.TotalBytes == 0 || used[t.Email] < t.TotalBytes)
+		fields := map[string]any{
+			field: t.Credential, "enable": enable,
+			"totalGB": float64(t.TotalBytes), "expiryTime": float64(0),
+		}
+		if ib.Protocol == "vless" {
+			fields["flow"] = t.Flow
+		}
+		current, exists := owned[t.Email]
+		if !exists {
+			client := map[string]any{"email": t.Email, "subId": t.Email, "limitIp": float64(0), "tgId": float64(0), "reset": float64(0), "comment": t.Comment}
+			for key, value := range fields {
+				client[key] = value
+			}
+			actions = append(actions, action{kind: "add", client: client})
+			remaining++
+			continue
+		}
+		updated := maps.Clone(current)
+		changed := false
+		for key, value := range fields {
+			if !sameValue(current[key], value) {
+				updated[key] = value
+				changed = true
+			}
+		}
+		// The panel stores no comment for a client it never had one for.
+		comment, _ := current["comment"].(string)
+		if comment != t.Comment {
+			updated["comment"] = t.Comment
+		}
+		if changed || comment != t.Comment {
+			actions = append(actions, action{kind: "update", identity: identity(current), client: updated})
+		}
+	}
+
 	var unwanted []string
 	for email := range owned {
 		if !targetHas(target, email) {
@@ -318,42 +357,6 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 			updated := maps.Clone(c)
 			updated["enable"] = false
 			actions = append(actions, action{kind: "update", identity: identity(c), client: updated})
-		}
-	}
-
-	for _, t := range target.Clients {
-		enable := t.Enable && (t.TotalBytes == 0 || used[t.Email] < t.TotalBytes)
-		fields := map[string]any{
-			field: t.Credential, "enable": enable,
-			"totalGB": float64(t.TotalBytes), "expiryTime": float64(0),
-		}
-		if ib.Protocol == "vless" {
-			fields["flow"] = t.Flow
-		}
-		current, exists := owned[t.Email]
-		if !exists {
-			client := map[string]any{"email": t.Email, "subId": t.Email, "limitIp": float64(0), "tgId": float64(0), "reset": float64(0), "comment": t.Comment}
-			for key, value := range fields {
-				client[key] = value
-			}
-			actions = append(actions, action{kind: "add", client: client})
-			continue
-		}
-		updated := maps.Clone(current)
-		changed := false
-		for key, value := range fields {
-			if !sameValue(current[key], value) {
-				updated[key] = value
-				changed = true
-			}
-		}
-		// The panel stores no comment for a client it never had one for.
-		comment, _ := current["comment"].(string)
-		if comment != t.Comment {
-			updated["comment"] = t.Comment
-		}
-		if changed || comment != t.Comment {
-			actions = append(actions, action{kind: "update", identity: identity(current), client: updated})
 		}
 	}
 	return actions, nil

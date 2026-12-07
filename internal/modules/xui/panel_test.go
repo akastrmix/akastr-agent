@@ -297,6 +297,15 @@ func TestLastClientIsDisabledInsteadOfDeleted(t *testing.T) {
 	if c := fake.client(1, "ak-only"); c == nil || c["enable"] != false {
 		t.Fatalf("last client: %v", c)
 	}
+	// A new client replaces it in one pass: one write round, so an SS2022
+	// inbound restarts Xray once, not again on a retry.
+	fake.takeWrites()
+	if codes, _ := panel.Apply(context.Background(), targets(t, map[string][]Client{"1": {owned("ak-new")}})); len(codes) != 0 {
+		t.Fatalf("replacing the last client: %v", codes)
+	}
+	if writes := fake.takeWrites(); strings.Join(writes, ",") != "add ak-new,delete ak-only" {
+		t.Fatalf("writes %v", writes)
+	}
 }
 
 func TestSS2022RestartsXrayOnceAfterWrites(t *testing.T) {
