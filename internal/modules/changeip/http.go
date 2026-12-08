@@ -114,15 +114,17 @@ func classify(waitError error, exitCode int, status string) (TriggerState, strin
 // reply is the refusal as an administrator reads it: the status and the start
 // of the body on one line, without the token or control characters.
 func reply(status string, head *headBuffer, token string) string {
-	data := head.data
-	if head.truncated && token != "" {
-		// The cut may have split an echoed token; its remains are in the last bytes.
-		data = data[:max(0, len(data)-(len(token)-1))]
-	}
-	body := strings.ToValidUTF8(string(data), "\uFFFD")
+	body := string(head.data)
 	if token != "" {
+		// Whole tokens go first: the cut below would leave the start of one
+		// that ends in the last bytes.
 		body = strings.ReplaceAll(body, token, "<token>")
+		if head.truncated {
+			// The cut may have split an echoed token; its remains are in the last bytes.
+			body = body[:max(0, len(body)-(len(token)-1))]
+		}
 	}
+	body = strings.ToValidUTF8(body, "\uFFFD")
 	body = strings.Join(strings.FieldsFunc(body, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}), " ")

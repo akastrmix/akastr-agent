@@ -60,6 +60,12 @@ func TestRunReportsTheRefusalWithoutTheToken(t *testing.T) {
 			_, _ = w.Write([]byte(strings.Repeat(" ", bodyLimit-5) + token))
 			return
 		}
+		if r.URL.Path == "/echo-near-limit" {
+			// A whole echoed token ends 3 bytes before the end of what the Agent keeps.
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(strings.Repeat(" ", bodyLimit-len(token)-3) + token + "abcdef"))
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte("{\"error\":\"頻率限制中\",\n\t\"echo\":\"" + token + "\"}" + strings.Repeat("x", 5000)))
 	}))
@@ -84,5 +90,8 @@ func TestRunReportsTheRefusalWithoutTheToken(t *testing.T) {
 	}
 	if cut := run("/echo-at-limit"); cut.Code != CodeHTTPStatusNot200 || cut.Reply != "HTTP 400" {
 		t.Fatalf("token split by the cut: %#v", cut)
+	}
+	if near := run("/echo-near-limit"); near.Code != CodeHTTPStatusNot200 || near.Reply != "HTTP 400" {
+		t.Fatalf("whole token before the cut: %#v", near)
 	}
 }
