@@ -84,6 +84,9 @@ type Firewall struct {
 	// unsaved is set while state differs from the file: a restart would
 	// restore the file's.
 	unsaved bool
+	// membersBehind is set while the table's members may be older than the
+	// addresses resolved: their last update failed.
+	membersBehind bool
 }
 
 var (
@@ -573,7 +576,8 @@ func (f *Firewall) start(ctx context.Context) {
 // refresh resolves every domain again and updates the members in place. The
 // table holds the confirmed target, which is not Cloud's newest while that one
 // failed; the newest one's domains are resolved too, for the status and its
-// next install.
+// next install. A failed update is tried again each round: the next answers
+// may be the same.
 func (f *Firewall) refresh(ctx context.Context) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -588,21 +592,29 @@ func (f *Firewall) refresh(ctx context.Context) {
 	for _, domain := range slices.Compact(domains) {
 		changed = f.resolveOne(ctx, domain) || changed
 	}
-	if !changed {
+	if changed {
+		_ = f.save()
+	} else if !f.membersBehind {
 		return
 	}
-	_ = f.save()
+	f.membersBehind = false
 	t := f.state.Confirmed
 	if t == nil || t.Mode == modeOff {
 		return
 	}
 	r := render(*t, f.state.resolved(), f.placement(f.state.Forwards))
 	installed, err := f.host.installed(ctx)
-	if _, digest, ok := parseMarker(installed); err != nil || !ok || digest != r.digest {
-		return
+	if err == nil {
+		if _, digest, ok := parseMarker(installed); !ok || digest != r.digest {
+			// Not the confirmed table: whatever installs it next renders the
+			// members as resolved now.
+			return
+		}
+		err = f.host.load(ctx, r.syncMembers())
 	}
-	if err := f.host.load(ctx, r.syncMembers()); err != nil {
-		slog.Warn("firewall members not updated", "error", err.Error())
+	if err != nil {
+		f.membersBehind = true
+		slog.Warn("firewall members not updated; trying again at the next lookup", "error", err.Error())
 	}
 }
 
