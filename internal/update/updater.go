@@ -219,7 +219,7 @@ func (u *Updater) binary(ctx context.Context, target Target, slotBinary string) 
 		defer client.CloseIdleConnections()
 	}
 	return download(ctx, client, target.BinaryURL, "Akastr-Agent/"+u.Version,
-		partialPath(u.Layout.StateDir, target.BinarySHA256), target.BinarySHA256)
+		partialPath(u.Layout.UpdateDir(), target.BinarySHA256), target.BinarySHA256)
 }
 
 func (u *Updater) logger() *slog.Logger {

@@ -12,19 +12,20 @@ import (
 const leftoverRetry = 30 * time.Second
 
 // Leftovers takes a node whose module is off back to no table and removes the
-// state directory: the module never removes its table when the process stops.
-func Leftovers(stateDir string) *module.Cleanup {
+// state directory dir: the module never removes its table when the process
+// stops.
+func Leftovers(dir string) *module.Cleanup {
 	return module.NewCleanup("firewall table", leftoverRetry, func(ctx context.Context) error {
-		return cleanup(ctx, newSystem(""), toolMissing, stateDir)
+		return cleanup(ctx, newSystem(""), toolMissing, dir)
 	})
 }
 
 // cleanup runs on every node without the module, at each start and on
 // uninstall, most of them without nft: without it there is no table to
 // remove, and forwarding this Agent turned on still goes back off.
-func cleanup(ctx context.Context, h host, missing func() bool, stateDir string) error {
+func cleanup(ctx context.Context, h host, missing func() bool, dir string) error {
 	recorded := emptyState()
-	found, err := state.NewJSONFile(stateFile(stateDir)).Load(&recorded)
+	found, err := state.NewJSONFile(stateFile(dir)).Load(&recorded)
 	known := err == nil && found && recorded.validate() == nil
 	// Forwarding this Agent turned on goes back off first: until it is off,
 	// the table keeps dropping what someone routes through the node, and a
@@ -43,5 +44,5 @@ func cleanup(ctx context.Context, h host, missing func() bool, stateDir string) 
 		// Best effort: the record goes next.
 		forgetConnections(ctx, h, append(recorded.Forwards, recorded.Stale...))
 	}
-	return os.RemoveAll(StateDirectory(stateDir))
+	return os.RemoveAll(dir)
 }

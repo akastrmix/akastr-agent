@@ -61,15 +61,11 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 	return protocol.DecodeStrict[Config](raw, Name)
 }
 
-// Directory is where the module keeps its queue under the Agent's state
-// directory.
-func Directory(stateDir string) string { return filepath.Join(stateDir, Name) }
-
-// Leftovers removes the queue a node kept while the module was on: it holds
-// customers' browsing history.
-func Leftovers(stateDir string) *module.Cleanup {
+// Leftovers removes dir, the queue a node kept while the module was on: it
+// holds customers' browsing history.
+func Leftovers(dir string) *module.Cleanup {
 	return module.NewCleanup("connection records queue", leftoverRetry, func(context.Context) error {
-		return os.RemoveAll(Directory(stateDir))
+		return os.RemoveAll(dir)
 	})
 }
 

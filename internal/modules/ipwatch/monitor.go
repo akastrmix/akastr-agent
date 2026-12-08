@@ -83,17 +83,14 @@ const (
 	changeObserveInterval        = 10 * time.Second
 )
 
-// ReconciliationFile is where an open ChangeIP reconciliation is kept.
-func ReconciliationFile(stateDir string) string {
-	return filepath.Join(stateDir, "changeip-reconciliation.json")
-}
-
-func OpenMonitor(filePath string, observer AddressObserver, interval time.Duration, observeIPv6 bool) (*Monitor, error) {
+// OpenMonitor keeps an open ChangeIP reconciliation in dir, the module's state
+// directory.
+func OpenMonitor(dir string, observer AddressObserver, interval time.Duration, observeIPv6 bool) (*Monitor, error) {
 	if observer == nil || interval < 10*time.Second || interval > 5*time.Minute {
 		return nil, errors.New("IP monitor options are invalid")
 	}
 	monitor := &Monitor{
-		file: state.NewJSONFile(filePath), observer: observer, interval: interval, now: time.Now,
+		file: state.NewJSONFile(filepath.Join(dir, "state.json")), observer: observer, interval: interval, now: time.Now,
 		wake: make(chan struct{}, 1), wakeIPv6: make(chan struct{}, 1), observeIPv6: observeIPv6,
 		persisted: monitorState{SchemaVersion: 1},
 		// The first observation of every process is reported.

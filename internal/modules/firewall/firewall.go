@@ -63,11 +63,9 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 	return protocol.DecodeStrict[Config](raw, Name)
 }
 
-// StateDirectory holds the module's state file; turning the module off
-// removes it.
-func StateDirectory(stateDir string) string { return filepath.Join(stateDir, Name) }
-
-func stateFile(stateDir string) string { return filepath.Join(StateDirectory(stateDir), "state.json") }
+// stateFile is the module's only file in dir, its state directory; turning
+// the module off removes the directory.
+func stateFile(dir string) string { return filepath.Join(dir, "state.json") }
 
 type Firewall struct {
 	host    host
@@ -95,16 +93,16 @@ var (
 
 // New refuses a configuration that turns the module on where nft is missing,
 // so the node keeps its previous configuration and Cloud shows why.
-func New(stateDir, controlEndpoint string) (*Firewall, error) {
+func New(dir, controlEndpoint string) (*Firewall, error) {
 	if toolMissing() {
 		return nil, errors.New("module firewall needs " + NFTProgram + " (" + codeToolMissing + ")")
 	}
-	return newFirewall(newSystem(controlEndpoint), stateDir), nil
+	return newFirewall(newSystem(controlEndpoint), dir), nil
 }
 
-func newFirewall(h host, stateDir string) *Firewall {
+func newFirewall(h host, dir string) *Firewall {
 	return &Firewall{
-		host: h, file: state.NewJSONFile(stateFile(stateDir)),
+		host: h, file: state.NewJSONFile(stateFile(dir)),
 		missing: toolMissing, resolve: lookup, now: time.Now,
 		confirmWindow: confirmWindow, confirmGap: confirmGap,
 		started: make(chan struct{}), state: emptyState(),

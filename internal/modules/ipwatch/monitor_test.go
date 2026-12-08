@@ -72,9 +72,9 @@ func (r *recorder) last(t *testing.T) protocol.ReportBody {
 
 const commandID = "123e4567-e89b-42d3-a456-426614174000"
 
-func openMonitor(t *testing.T, filePath string, observer AddressObserver, ipv6 bool) *Monitor {
+func openMonitor(t *testing.T, dir string, observer AddressObserver, ipv6 bool) *Monitor {
 	t.Helper()
-	monitor, err := OpenMonitor(filePath, observer, time.Minute, ipv6)
+	monitor, err := OpenMonitor(dir, observer, time.Minute, ipv6)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,11 +106,11 @@ func settle(t *testing.T, monitor *Monitor, sent *recorder) {
 }
 
 func TestOpenMonitorRejectsUnknownReconciliationSchema(t *testing.T) {
-	filePath := filepath.Join(t.TempDir(), "changeip-reconciliation.json")
-	if err := os.WriteFile(filePath, []byte(`{"schema_version":2}`), 0o600); err != nil {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"schema_version":2}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := OpenMonitor(filePath, &sequenceObserver{values: []string{"8.8.8.8"}}, time.Minute, false)
+	_, err := OpenMonitor(dir, &sequenceObserver{values: []string{"8.8.8.8"}}, time.Minute, false)
 	if err == nil || !strings.Contains(err.Error(), "schema is unsupported") {
 		t.Fatalf("schema error = %v", err)
 	}
@@ -118,7 +118,7 @@ func TestOpenMonitorRejectsUnknownReconciliationSchema(t *testing.T) {
 
 func TestEverySessionIsToldTheCurrentAddressAndChangesAreResentUntilStored(t *testing.T) {
 	sent := &recorder{}
-	monitor := openMonitor(t, filepath.Join(t.TempDir(), "state.json"),
+	monitor := openMonitor(t, t.TempDir(),
 		&sequenceObserver{values: []string{"8.8.8.8", "8.8.8.8", "8.8.8.8", "1.1.1.1"}}, false)
 
 	step(t, monitor, sent)
@@ -168,10 +168,10 @@ func TestEverySessionIsToldTheCurrentAddressAndChangesAreResentUntilStored(t *te
 }
 
 func TestChangedAddressDuringChangeIPIsReportedAsItsOutcomeAcrossRestart(t *testing.T) {
-	filePath := filepath.Join(t.TempDir(), "state.json")
+	dir := t.TempDir()
 	sent := &recorder{}
 	observer := &sequenceObserver{values: []string{"8.8.8.8", "8.8.4.4"}}
-	monitor := openMonitor(t, filePath, observer, false)
+	monitor := openMonitor(t, dir, observer, false)
 	settle(t, monitor, sent)
 	now := time.Date(2026, 8, 17, 0, 0, 0, 0, time.UTC)
 	monitor.now = func() time.Time { return now }
@@ -192,7 +192,7 @@ func TestChangedAddressDuringChangeIPIsReportedAsItsOutcomeAcrossRestart(t *test
 	}
 
 	// A restart before Cloud stores it resends the same outcome, not a natural change.
-	reopened := openMonitor(t, filePath, &sequenceObserver{values: []string{"8.8.4.4"}}, false)
+	reopened := openMonitor(t, dir, &sequenceObserver{values: []string{"8.8.4.4"}}, false)
 	if address, found := reopened.ChangeAddress(commandID); !found || address != "8.8.8.8" {
 		t.Fatalf("reconciliation address after restart = %q %v", address, found)
 	}
@@ -212,9 +212,9 @@ func TestChangedAddressDuringChangeIPIsReportedAsItsOutcomeAcrossRestart(t *test
 }
 
 func TestUnchangedAddressSettlesChangeIPAfterGraceAndTwoObservations(t *testing.T) {
-	filePath := filepath.Join(t.TempDir(), "state.json")
+	dir := t.TempDir()
 	sent := &recorder{}
-	monitor := openMonitor(t, filePath, &sequenceObserver{values: []string{"8.8.8.8"}}, false)
+	monitor := openMonitor(t, dir, &sequenceObserver{values: []string{"8.8.8.8"}}, false)
 	settle(t, monitor, sent)
 	now := time.Date(2026, 8, 17, 0, 0, 0, 0, time.UTC)
 	monitor.now = func() time.Time { return now }
@@ -237,7 +237,7 @@ func TestUnchangedAddressSettlesChangeIPAfterGraceAndTwoObservations(t *testing.
 	if outcome.Kind != KindUnchanged || !ok || data.CommandID != commandID || data.Address != "8.8.8.8" {
 		t.Fatalf("unchanged outcome = %#v", outcome)
 	}
-	reopened := openMonitor(t, filePath, &sequenceObserver{values: []string{"8.8.8.8"}}, false)
+	reopened := openMonitor(t, dir, &sequenceObserver{values: []string{"8.8.8.8"}}, false)
 	acknowledge(t, reopened, outcome)
 	if _, found := reopened.ChangeAddress(commandID); found {
 		t.Fatal("stored outcome left the reconciliation open")
@@ -246,7 +246,7 @@ func TestUnchangedAddressSettlesChangeIPAfterGraceAndTwoObservations(t *testing.
 
 func TestIPv6IsReportedWithoutSettlingIPv4(t *testing.T) {
 	sent := &recorder{}
-	monitor := openMonitor(t, filepath.Join(t.TempDir(), "state.json"),
+	monitor := openMonitor(t, t.TempDir(),
 		&familySequenceObserver{v4: []string{"8.8.8.8"}, v6: []string{"2606:4700:4700::1111", "2001:4860:4860::8888"}}, true)
 	if err := monitor.stepIPv6(context.Background(), sent.publish); err != nil {
 		t.Fatal(err)
@@ -268,7 +268,7 @@ func TestIPv6IsReportedWithoutSettlingIPv4(t *testing.T) {
 }
 
 func TestIPv6ProbeFailureIsTransient(t *testing.T) {
-	monitor := openMonitor(t, filepath.Join(t.TempDir(), "state.json"),
+	monitor := openMonitor(t, t.TempDir(),
 		&familySequenceObserver{v4: []string{"8.8.8.8"}, v6Err: errors.New("no IPv6 route")}, true)
 	err := monitor.stepIPv6(context.Background(), (&recorder{}).publish)
 	if !errors.Is(err, errTransientMonitor) {
@@ -277,7 +277,7 @@ func TestIPv6ProbeFailureIsTransient(t *testing.T) {
 }
 
 func TestOpenMonitorRejectsIntervalsLongerThanFiveMinutes(t *testing.T) {
-	if _, err := OpenMonitor(filepath.Join(t.TempDir(), "state.json"),
+	if _, err := OpenMonitor(t.TempDir(),
 		&sequenceObserver{values: []string{"8.8.8.8"}}, 5*time.Minute+time.Second, false); err == nil {
 		t.Fatal("an interval over five minutes was accepted")
 	}

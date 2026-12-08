@@ -8,12 +8,14 @@
 //	  .maintenance.lock           flock guarding this directory; every Agent
 //	                              version must use this exact path
 //	/etc/akastr-agent/identity.json
-//	/var/lib/akastr-agent/
-//	  state.json                  execution journal
-//	  update-attempt.json         bounded candidate attempts for one target
+//	/var/lib/akastr-agent/        only directories, one per owner
+//	  operations/state.json       execution journal
+//	  update/attempt.json         bounded candidate attempts for one target
+//	  update/<sha256>.partial     download continued between attempts
+//	  <module key>/               a module's own state (ModuleDir)
 //
-// Modules keep their own files under Root and StateDir; internal/app passes
-// these directories and each module names its files.
+// A module keeps its state in ModuleDir and pinned assets under Root;
+// internal/app passes these directories and each module names its files.
 package layout
 
 import (
@@ -84,9 +86,13 @@ WantedBy=multi-user.target
 `, SlotBinary(current), SlotConfig(current), l.StateDir, l.Root)
 }
 
-func (l Layout) StateFile() string   { return filepath.Join(l.StateDir, "state.json") }
-func (l Layout) AttemptFile() string { return filepath.Join(l.StateDir, "update-attempt.json") }
+func (l Layout) JournalFile() string { return filepath.Join(l.StateDir, "operations", "state.json") }
+func (l Layout) UpdateDir() string   { return filepath.Join(l.StateDir, "update") }
+func (l Layout) AttemptFile() string { return filepath.Join(l.UpdateDir(), "attempt.json") }
 func (l Layout) Current() string     { return filepath.Join(l.Root, "current") }
+
+// ModuleDir is where the module with key name keeps its state.
+func (l Layout) ModuleDir(name string) string { return filepath.Join(l.StateDir, name) }
 
 func (l Layout) Slot(name string) string { return filepath.Join(l.Root, "slots", name) }
 

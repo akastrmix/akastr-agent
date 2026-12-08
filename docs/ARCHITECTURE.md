@@ -40,13 +40,13 @@ WSS 的拨号、认证与试运行提交共用 30 秒建立窗口；会话中每
 
 - `internal/config`：严格读取节点配置的外层；各模块的配置段由模块自己校验。
 - `internal/module`：模块接入的五种形态——不可重复的一次性任务（`Commands`）、Cloud 下发并可反复应用的目标状态（`Desired`）、节点主动上报的事实（`Reporter`）、跟随本机变化的常驻工作（`Worker`）、一问一答且不保存任何东西的查询（`Queries`，只用于重做无副作用的工作；回答随会话丢失就重新问）。另有模块共用的现成实现：`Latest` 是只报最新一份的上报器（启动时、每个周期和每次连接就绪各采样一次，未确认的报告遇到不同内容就被替换、不排队），`xui` 快照、防火墙状态与监控都用它；`Cleanup` 是启动时清理上一个进程残留的常驻 worker（失败按间隔重试，成功后空等到进程结束），限速、连接记录、防火墙与诊断都用它，它们登记在 `internal/app/modules.go` 的同一份残留清单里：部署为关掉的模块运行对应一项，卸载时全部运行一次。
-- `internal/modules/*`：每个模块一个目录，放齐它的全部代码：配置段、命令、目标、上报与回执、它在 Root/StateDir 下的文件，以及只供它使用的执行方式（子包）；`internal/app/modules.go` 是唯一列出全部模块并连接依赖的地方。
-- `internal/layout`：固定的磁盘布局——A/B 两个 slot、`current` 原子切换、安装/更新共用的锁，以及交给模块的 Root 与 StateDir；不认识任何模块的文件。
+- `internal/modules/*`：每个模块一个目录，放齐它的全部代码：配置段、命令、目标、上报与回执、它在 Root 与自己状态目录下的文件，以及只供它使用的执行方式（子包）；`internal/app/modules.go` 是唯一列出全部模块并连接依赖的地方。
+- `internal/layout`：固定的磁盘布局——A/B 两个 slot、`current` 原子切换、安装/更新共用的锁，以及状态目录 StateDir 的分法：顶层只有子目录，操作记录在 `operations/`、更新记录在 `update/`，每个模块的状态在以模块键命名的子目录里；不认识任何模块的文件。
 - `internal/state`：带 schema 标记的原子 JSON 状态持久化。
 - `internal/operation`：统一拥有实时执行、终态重放、重启恢复、本地 exclusive group 和有界操作日志；不保存 command payload。能力 handler 只提供执行和恢复结果，不各自维护 journal 流程。
 - `internal/desired`：保存各 `Desired` 模块的目标（只在内存）、决定何时应用（变化后、定期、失败退避）并回报状态；不认识任何模块。
 - `internal/lifecycle`：command execution 与自动更新共用的进程级 lease；不保存持久业务状态。
-- `internal/modules/ipwatch`：通过固定 HTTPS 来源独立观察公网 IPv4/IPv6，并持久保存各自尚未确认的事实及活动 ChangeIP 核对状态。
+- `internal/modules/ipwatch`：通过固定 HTTPS 来源独立观察公网 IPv4/IPv6，只把进行中的 ChangeIP 核对（含尚未确认的结果）保存在 `StateDir/ip_watch/state.json`。
 - `internal/modules/changeip`：换 IP 模块；统一描述明确触发、结果未知和明确失败，并按自己的配置选择触发方式：HTTP 方式只用固定路径的 curl、只认 HTTP `200`，本机程序方式不经 shell、不带参数运行配置指定的程序。
 - `internal/modules/xui`：按目标对齐本机 3x-ui 中 `ak-` 前缀的受管客户端，每分钟上报快照：入站、受管客户端的流量（Xray 自己的计数，客户用量的唯一来源）、连接账本里它们的 TCP 连接数，以及 Xray 是否走内核直传（直传时 Vision 下载要到连接结束才计入）。本机 3x-ui 适配集中在这里，不新增监听端口；Cloud 计算每个受管客户端的业务目标（启停、上限、重置），Agent 只对齐 `ak-` 前缀的客户端，不接管其他客户端，也不生成链接。唯一的持久文件是 `StateDir/xui/state.json`：每个客户端已执行的流量重置序号（防止重复清零），以及 Shadowsocks 2022 写入后尚未完成的 Xray 重启。待重启标记先写盘再写面板；重置记录在写盘失败时留在内存并在下一轮补写，因此不会重复重置。文件缺失视为空状态，内容不完整则拒绝启动。
 - `internal/xray`：本机 Xray 的共用读取，不认识任何模块，同一份日志只读一次，由 `internal/app` 分给账本和连接记录。根包判断哪些 Xray 用户（3x-ui 客户端的 email）归 Cloud 管，`xui`、限速、连接记录与路由共用这一份。`process` 找到 3x-ui 所运行的唯一 Xray 进程（面板读版本号、出站检测临时起的 `xray_test_*.json` 与 Agent 自己运行的不算），读出它的程序、配置文件路径、geo 文件位置和是否直传（环境变量只读这两项）；`accesslog` 跟读 3x-ui 所运行 Xray 的访问日志（截断时从 3x-ui 的副本补读），逐行交出“入站端口 + 来源地址:端口 → 用户”以及原始时间、目标、出站和是否进了 `blackhole` 出站（读 Xray 正在运行的配置得知），不保存连接；`ledger` 是唯一的连接账本：把这些行绑定到内核的 TCP 连接上，数出每个用户当前的连接，把每个用户的连接与 UDP 流交给限速，并在绑定的连接确认关闭后告诉连接记录它的那一行、按内核计数的流量和承载的请求数。它不汇总用户流量。
@@ -106,7 +106,7 @@ Agent 程序内固定官方 IPQuality 脚本的 commit 与 SHA-256（`internal/m
 
 ## 8. 安装与自动更新
 
-**磁盘布局固定为 A/B 两个 slot。** `/usr/local/lib/akastr-agent/slots/{a,b}` 各放一份程序与配置，`current` 符号链接指向正在使用的 slot，systemd 只启动 `current`。切换就是一次原子 rename；另一个 slot 自然就是上一版，不需要清理逻辑。identity 在 `/etc/akastr-agent`，执行日志与 IP 状态在 `/var/lib/akastr-agent`，二者都不属于 slot，安装和更新都不改写它们。
+**磁盘布局固定为 A/B 两个 slot。** `/usr/local/lib/akastr-agent/slots/{a,b}` 各放一份程序与配置，`current` 符号链接指向正在使用的 slot，systemd 只启动 `current`。切换就是一次原子 rename；另一个 slot 自然就是上一版，不需要清理逻辑。identity 在 `/etc/akastr-agent`，执行日志、更新记录与各模块状态在 `/var/lib/akastr-agent`，二者都不属于 slot，安装和更新都不改写它们。
 
 **安装（fix-forward）。** `install.sh` 只下载并核对批准版本的程序，其余由 `akastr-agent install` 完成：取锁 → 核对归属（已有 identity 属于别的节点，或有执行状态却没有 identity，都拒绝）→ 取回并解密配置 → Runner 安装依赖与固定版本脚本 → 写入非活动 slot 并验证运行依赖 → 生成新 Ed25519 key 并注册。注册成功前旧部署照常运行；成功后停止服务、写入 identity、切换 `current`、清掉更新记录与下载残片、写入 unit 并重启。unit 只由安装写入，节点在 `node.software` 里报告它是否仍是本版本的内容。任何一步失败都重跑同一命令修复，不做本机回滚。卸载由程序完成，复用各模块“关掉模块”时的清理。
 
@@ -115,7 +115,7 @@ Agent 程序内固定官方 IPQuality 脚本的 commit 与 SHA-256（`internal/m
 - 下载目标程序：不限总时长，只有 1 分钟收不到数据才放弃本次；已收到的部分按目标摘要保存在状态目录，下次检查时续传，核对摘要后才使用；
 - 把目标程序与配置写入非活动 slot，由候选程序自己执行 `version` 与 `prepare` 验证；
 - 取得进程级更新 lease 并确认本地没有进行中的 operation 或 ChangeIP 核对，否则稍后重试；
-- 在 `update-attempt.json` 记下一次尝试后，以候选程序原地替换进程；
+- 在 `update/attempt.json` 记下一次尝试后，以候选程序原地替换进程；
 - 候选程序收到 `hello.accepted` 后先切换 `current`、删掉尝试记录，再处理业务；45 秒内未被接受就记录原因并退出，systemd 重启仍指向旧 slot 的 `current`。
 
 同一目标连续失败两次后暂停，每六小时再自动试一次，所以临时故障能自行恢复，坏版本也不会造成重启风暴。失败原因随下一次检查上报，后台显示在节点详情中。

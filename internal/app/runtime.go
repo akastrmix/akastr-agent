@@ -29,7 +29,7 @@ type Runtime struct {
 // BuildRuntime validates every local dependency the enabled modules need. It
 // only reads durable state, so update candidates may call it before activation.
 func BuildRuntime(model *Model, paths layout.Layout) (*Runtime, error) {
-	journal, err := operation.Open(operation.Options{StateFile: paths.StateFile(), RecentLimit: recentOperationLimit})
+	journal, err := operation.Open(operation.Options{StateFile: paths.JournalFile(), RecentLimit: recentOperationLimit})
 	if err != nil {
 		return nil, err
 	}

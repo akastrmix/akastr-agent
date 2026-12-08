@@ -105,14 +105,14 @@ func TestReinstallKeepsExecutionState(t *testing.T) {
 	options, control, commands := testInstall(t, root)
 	paths := options.Layout
 	journal := `{"schema_version":1,"active":{},"recent":[]}`
-	writeFile(t, paths.StateFile(), journal)
+	writeFile(t, paths.JournalFile(), journal)
 	writeFile(t, paths.IdentityFile, `{"schema_version":2,"enrollment_state":"confirmed","agent_id":"`+testAgentID+`"}`)
 	writeFile(t, options.Layout.UnitFile, "old unit")
 
 	if err := Install(t.Context(), options); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(paths.StateFile()); string(got) != journal {
+	if got, _ := os.ReadFile(paths.JournalFile()); string(got) != journal {
 		t.Fatal("reinstall changed the operation journal")
 	}
 	installed, err := identity.Load(paths.IdentityFile)
@@ -152,7 +152,7 @@ func TestInstallRefusesAnotherNodesMachine(t *testing.T) {
 func TestInstallRefusesStateWithoutIdentity(t *testing.T) {
 	root := t.TempDir()
 	options, control, _ := testInstall(t, root)
-	writeFile(t, filepath.Join(options.Layout.StateDir, "changeip-reconciliation.json"), `{}`)
+	writeFile(t, options.Layout.JournalFile(), `{}`)
 	if err := Install(t.Context(), options); err == nil || control.enrolledKey != "" {
 		t.Fatalf("Install() error = %v enrolled=%q", err, control.enrolledKey)
 	}

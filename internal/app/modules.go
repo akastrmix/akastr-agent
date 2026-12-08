@@ -146,8 +146,8 @@ type leftover struct {
 func (m modules) leftovers(paths layout.Layout, sweeper *module.Cleanup) []leftover {
 	return []leftover{
 		{m.rateLimit == nil, ratelimit.Leftovers()},
-		{m.records == nil, connectionrecords.Leftovers(paths.StateDir)},
-		{m.firewall == nil, firewall.Leftovers(paths.StateDir)},
+		{m.records == nil, connectionrecords.Leftovers(paths.ModuleDir(connectionrecords.Name))},
+		{m.firewall == nil, firewall.Leftovers(paths.ModuleDir(firewall.Name))},
 		{true, sweeper},
 	}
 }
@@ -178,7 +178,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		// The outbound check logs in on its own: a test takes seconds, and a
 		// client makes one call at a time.
 		checks := panel.New(m.xui.PanelURL, m.xui.Username, m.xui.Password)
-		panel, err := xui.NewPanel(client, filepath.Join(paths.StateDir, xui.Name))
+		panel, err := xui.NewPanel(client, paths.ModuleDir(xui.Name))
 		if err != nil {
 			return err
 		}
@@ -193,7 +193,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		var lines ledger.Log = log
 		var ended func(ledger.Ended)
 		if m.records != nil {
-			records := connectionrecords.New(connectionrecords.Directory(paths.StateDir))
+			records := connectionrecords.New(paths.ModuleDir(connectionrecords.Name))
 			lines, ended = sharedLog{log, records.Lines}, records.Ended
 			runtime.reporters = append(runtime.reporters, records)
 		}
@@ -207,7 +207,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 	}
 	if m.firewall != nil {
-		filter, err := firewall.New(paths.StateDir, m.controlEndpoint)
+		filter, err := firewall.New(paths.ModuleDir(firewall.Name), m.controlEndpoint)
 		if err != nil {
 			return err
 		}
@@ -234,7 +234,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 	}
 	if m.ipWatch != nil {
 		observer := ipwatch.New()
-		monitor, err := ipwatch.OpenMonitor(ipwatch.ReconciliationFile(paths.StateDir), observer,
+		monitor, err := ipwatch.OpenMonitor(paths.ModuleDir(ipwatch.Name), observer,
 			time.Duration(m.ipWatch.IntervalSeconds)*time.Second, m.ipWatch.IPv6)
 		if err != nil {
 			return err

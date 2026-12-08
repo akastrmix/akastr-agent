@@ -3,7 +3,6 @@ package update
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/akastrmix/akastr-agent/internal/layout"
@@ -69,18 +68,11 @@ func RecordCandidateFailure(paths layout.Layout, target, code string) error {
 	return state.NewJSONFile(path).Save(record)
 }
 
-// ForgetAttempts removes what updating left in the state directory, the
-// attempt record and any partial download, once a deployment is committed: an
-// update that succeeded or a reinstall. The record then exists only while
-// a target keeps failing.
+// ForgetAttempts removes what updating left, the attempt record and any
+// partial download, once a deployment is committed: an update that succeeded
+// or a reinstall. The record then exists only while a target keeps failing.
 func ForgetAttempts(paths layout.Layout) error {
-	partials, _ := filepath.Glob(filepath.Join(paths.StateDir, "update-*.partial"))
-	for _, path := range append(partials, paths.AttemptFile()) {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	return os.RemoveAll(paths.UpdateDir())
 }
 
 func TargetName(version string, revision int64) string {

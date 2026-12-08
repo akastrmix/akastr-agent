@@ -304,10 +304,7 @@ func TestRestartWithUnconfirmedRulesRestoresPreviousWhenCloudIsUnreachable(t *te
 
 func TestUnreadableStateInstallsNothingAndKeepsRunning(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(StateDirectory(dir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(StateDirectory(dir), "state.json"), []byte("{broken"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := &fakeHost{}
@@ -453,7 +450,7 @@ func TestLeftoversTurnForwardingOffOnlyWhereTheAgentTurnedItOn(t *testing.T) {
 			strings.Join(h.forgotten, ",") != "udp/34820->203.0.113.7:34820" {
 			t.Fatalf("before=%v: events %v, ip_forward %v, forgotten %v", before, h.events, h.ipForward, h.forgotten)
 		}
-		if _, err := os.Stat(StateDirectory(dir)); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("before=%v: state directory left: %v", before, err)
 		}
 	}
@@ -477,7 +474,7 @@ func TestLeftoversWithoutNFTStillTurnForwardingOff(t *testing.T) {
 	if len(h.loads) != loads || h.ipForward {
 		t.Fatalf("nft ran %d times, ip_forward %v", len(h.loads)-loads, h.ipForward)
 	}
-	if _, err := os.Stat(StateDirectory(dir)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("state directory left: %v", err)
 	}
 }

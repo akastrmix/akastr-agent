@@ -462,20 +462,20 @@ func TestLongReadBackIsQueuedWhole(t *testing.T) {
 
 // Turning the module off removes its queue.
 func TestLeftoversRemoveTheQueue(t *testing.T) {
-	stateDir := t.TempDir()
-	r := newRecords(t, Directory(stateDir))
+	dir := t.TempDir()
+	r := newRecords(t, dir)
 	r.Lines([]accesslog.Line{lineAt(0, "203.0.113.1:1", false)})
 	var out sent
 	r.step(out.publish)
 	r.spool.close()
-	cleanup := Leftovers(stateDir)
+	cleanup := Leftovers(dir)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
 	go func() { done <- cleanup.Run(ctx) }()
 	<-cleanup.Done()
 	cancel()
 	<-done
-	if _, err := os.Stat(Directory(stateDir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("the queue remains: %v", err)
 	}
 }

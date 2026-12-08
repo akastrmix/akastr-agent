@@ -31,8 +31,8 @@ func downloadClient() *http.Client {
 
 // partialPath names the download kept between attempts after the binary it
 // becomes, so a different target never continues another one's bytes.
-func partialPath(stateDir, sha256 string) string {
-	return filepath.Join(stateDir, "update-"+sha256+".partial")
+func partialPath(directory, sha256 string) string {
+	return filepath.Join(directory, sha256+".partial")
 }
 
 // download fetches url into partial, continuing what an earlier attempt left,
@@ -128,7 +128,7 @@ func rangeStart(response *http.Response) int64 {
 }
 
 func removeOtherPartials(keep string) {
-	others, _ := filepath.Glob(filepath.Join(filepath.Dir(keep), "update-*.partial"))
+	others, _ := filepath.Glob(filepath.Join(filepath.Dir(keep), "*.partial"))
 	for _, other := range others {
 		if other != keep {
 			_ = os.Remove(other)

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,7 +71,7 @@ func TestClientReconnectsAndReportsIPAfterHeartbeatFailure(t *testing.T) {
 		AgentID:       "f40a6d7e-bc54-4c8a-a68f-9895674677b6",
 		PublicKey:     base64.RawURLEncoding.EncodeToString(public), PrivateKey: base64.RawURLEncoding.EncodeToString(private),
 	}
-	monitor, err := ipwatch.OpenMonitor(filepath.Join(t.TempDir(), "ip.json"), &changingAddressObserver{}, 10*time.Second, false)
+	monitor, err := ipwatch.OpenMonitor(t.TempDir(), &changingAddressObserver{}, 10*time.Second, false)
 	if err != nil {
 		t.Fatal(err)
 	}
