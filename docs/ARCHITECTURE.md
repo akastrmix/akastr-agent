@@ -106,7 +106,7 @@ Agent 程序内固定官方 IPQuality 脚本的 commit 与 SHA-256（`internal/m
 
 ## 8. 安装与自动更新
 
-**磁盘布局固定为 A/B 两个 slot。** `/usr/local/lib/akastr-agent/slots/{a,b}` 各放一份程序与配置，`current` 符号链接指向正在使用的 slot，systemd 只启动 `current`。切换就是一次原子 rename；另一个 slot 自然就是上一版，不需要清理逻辑。identity 在 `/etc/akastr-agent`，执行日志、更新记录与各模块状态在 `/var/lib/akastr-agent`，二者都不属于 slot，安装和更新都不改写它们。
+**磁盘布局固定为 A/B 两个 slot。** `/usr/local/lib/akastr-agent/slots/{a,b}` 各放一份程序与配置，`current` 符号链接指向正在使用的 slot，systemd 只启动 `current`。切换就是一次原子 rename；另一个 slot 自然就是上一版，不需要清理逻辑。identity 在 `/etc/akastr-agent`，执行日志与各模块状态在 `/var/lib/akastr-agent`，二者都不属于 slot，安装和更新都不改写它们；同一目录的 `update/` 只放进行中或失败的更新，新部署生效后删除。
 
 **安装（fix-forward）。** `install.sh` 只下载并核对批准版本的程序，其余由 `akastr-agent install` 完成：取锁 → 核对归属（已有 identity 属于别的节点，或有执行状态却没有 identity，都拒绝）→ 取回并解密配置 → Runner 安装依赖与固定版本脚本 → 写入非活动 slot 并验证运行依赖 → 生成新 Ed25519 key 并注册。注册成功前旧部署照常运行；成功后停止服务、写入 identity、切换 `current`、清掉更新记录与下载残片、写入 unit 并重启。unit 只由安装写入，节点在 `node.software` 里报告它是否仍是本版本的内容。任何一步失败都重跑同一命令修复，不做本机回滚。卸载由程序完成，复用各模块“关掉模块”时的清理。
 
