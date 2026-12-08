@@ -85,7 +85,8 @@ type Firewall struct {
 	// restore the file's.
 	unsaved bool
 	// membersBehind is set while the table's members may be older than the
-	// addresses resolved: their last update failed.
+	// addresses resolved: their last update failed, or this process has not
+	// made one yet and the last one may have failed in an earlier process.
 	membersBehind bool
 }
 
@@ -108,7 +109,7 @@ func newFirewall(h host, dir string) *Firewall {
 		host: h, file: state.NewJSONFile(stateFile(dir)),
 		missing: toolMissing, resolve: lookup, now: time.Now,
 		confirmWindow: confirmWindow, confirmGap: confirmGap,
-		started: make(chan struct{}), state: emptyState(),
+		started: make(chan struct{}), state: emptyState(), membersBehind: true,
 	}
 }
 
