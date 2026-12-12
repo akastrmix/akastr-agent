@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/akastrmix/akastr-agent/internal/module"
+	"github.com/akastrmix/akastr-agent/internal/netpolicy"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 	"github.com/akastrmix/akastr-agent/internal/state"
 )
@@ -44,6 +45,9 @@ const (
 
 	resolveInterval = 2 * time.Minute
 	resolveTimeout  = 5 * time.Second
+	// A forward to a domain with no answer for this long stops: an abandoned
+	// name's last address may belong to someone else by then.
+	forwardAnswerAge = 24 * time.Hour
 	// After installing, Cloud has this long to become reachable again.
 	confirmWindow = 20 * time.Second
 	confirmGap    = 4 * time.Second
@@ -272,15 +276,24 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 	return codeUnconfirmed
 }
 
-// pointed gives each forward an address. A domain's is its first usable IPv4,
-// or the one the table forwards to while the domain still has it: a name with
-// several addresses must not move connections at every lookup. A domain
-// without one forwards nothing yet.
+// pointed gives each forward an address. A domain's is its first public
+// IPv4, or the one the table forwards to while the domain still has it: a name
+// with several addresses must not move connections at every lookup. Whoever
+// controls the name must not reach the node's private networks, so a domain
+// without a public IPv4, or without an answer for forwardAnswerAge, forwards
+// nothing.
 func (f *Firewall) pointed(forwards []Forward) []Forward {
 	result := make([]Forward, 0, len(forwards))
 	for _, forward := range forwards {
 		if !forwardAddress(forward.To) {
-			usable := slices.DeleteFunc(slices.Clone(f.state.Domains[forward.To].Addresses), func(a string) bool { return !forwardAddress(a) })
+			d := f.state.Domains[forward.To]
+			if !f.fresh(d) {
+				continue
+			}
+			usable := slices.DeleteFunc(slices.Clone(d.Addresses), func(a string) bool {
+				address, err := netip.ParseAddr(a)
+				return err != nil || !netpolicy.IsPublicIPv4(address)
+			})
 			if len(usable) == 0 {
 				continue
 			}
@@ -295,6 +308,11 @@ func (f *Firewall) pointed(forwards []Forward) []Forward {
 		result = append(result, forward)
 	}
 	return result
+}
+
+// fresh says whether a domain was answered within forwardAnswerAge.
+func (f *Firewall) fresh(d domainResult) bool {
+	return d.ResolvedAt != nil && f.now().Sub(*d.ResolvedAt) < forwardAnswerAge
 }
 
 func (f *Firewall) placement(forwards []Forward) placement {
@@ -686,10 +704,12 @@ func (f *Firewall) followForwards(ctx context.Context) {
 }
 
 // resolveMissing looks up the domains a target names for the first time, so
-// a new domain counts from its first install.
+// a new domain counts from its first install, and those without a recent
+// answer (a node back after a long stop), so a forward to one does not stop
+// until the next lookup.
 func (f *Firewall) resolveMissing(ctx context.Context, t Target) {
 	for _, domain := range t.domains() {
-		if _, found := f.state.Domains[domain]; !found {
+		if d, found := f.state.Domains[domain]; !found || !f.fresh(d) {
 			f.resolveOne(ctx, domain)
 		}
 	}
