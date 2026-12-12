@@ -636,6 +636,33 @@ func TestForwardToADomainFollowsItsAddress(t *testing.T) {
 	}
 }
 
+// The time of the last answer survives a restart while the answer stays the
+// same, so a lookup failing just after one does not stop a forward to a name
+// that answered minutes before.
+func TestForwardToADomainKeepsItsAnswerTimeAcrossARestart(t *testing.T) {
+	dir := t.TempDir()
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, dir)
+	started(t, f)
+	now := time.Now()
+	f.now = func() time.Time { return now }
+	f.resolve = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("45.32.10.9")}, nil
+	}
+	raw := forwarding(target("enforce", 22), forward("tcp", 40000, "home.example.com"))
+	apply(t, f, raw)
+	for i := 0; i < 30; i++ {
+		now = now.Add(time.Hour)
+		f.refresh(context.Background())
+	}
+	next := newTestFirewall(t, h, dir)
+	next.now = func() time.Time { return now }
+	started(t, next)
+	if code := apply(t, next, raw); code != "" || h.forwards() != "tcp . 40000 : 45.32.10.9 . 40000" {
+		t.Fatalf("code %q, forwards %q after a restart", code, h.forwards())
+	}
+}
+
 // After a restart the table's forwards can be newer than the confirmed
 // target (forwards follow even a refused one): lookups move nothing until
 // Cloud sends its target again.

@@ -48,6 +48,9 @@ const (
 	// A forward to a domain with no answer for this long stops: an abandoned
 	// name's last address may belong to someone else by then.
 	forwardAnswerAge = 24 * time.Hour
+	// A repeated answer is stored this often, so the age of the last answer
+	// holds across restarts without a write at every lookup.
+	answerStoreAge = time.Hour
 	// After installing, Cloud has this long to become reachable again.
 	confirmWindow = 20 * time.Second
 	confirmGap    = 4 * time.Second
@@ -639,11 +642,12 @@ func (f *Firewall) refresh(ctx context.Context) {
 		}
 	}
 	slices.Sort(domains)
-	changed := false
+	changed, stored := false, false
 	for _, domain := range slices.Compact(domains) {
-		changed = f.resolveOne(ctx, domain) || changed
+		c, s := f.resolveOne(ctx, domain)
+		changed, stored = changed || c, stored || s
 	}
-	if changed {
+	if stored {
 		_ = f.save()
 	}
 	f.followForwards(ctx)
@@ -704,20 +708,19 @@ func (f *Firewall) followForwards(ctx context.Context) {
 }
 
 // resolveMissing looks up the domains a target names for the first time, so
-// a new domain counts from its first install, and those without a recent
-// answer (a node back after a long stop), so a forward to one does not stop
-// until the next lookup.
+// a new domain counts from its first install.
 func (f *Firewall) resolveMissing(ctx context.Context, t Target) {
 	for _, domain := range t.domains() {
-		if d, found := f.state.Domains[domain]; !found || !f.fresh(d) {
+		if _, found := f.state.Domains[domain]; !found {
 			f.resolveOne(ctx, domain)
 		}
 	}
 }
 
-// resolveOne records a domain's addresses and reports whether what is stored
-// changed; the time of a repeated answer alone is not worth a write.
-func (f *Firewall) resolveOne(ctx context.Context, domain string) bool {
+// resolveOne records a domain's addresses. It reports whether they changed,
+// and whether the result to store changed: a repeated answer only moves the
+// time of the last answer, once per answerStoreAge.
+func (f *Firewall) resolveOne(ctx context.Context, domain string) (changed, stored bool) {
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
 	result, known := f.state.Domains[domain]
@@ -730,7 +733,7 @@ func (f *Firewall) resolveOne(ctx context.Context, domain string) bool {
 		changed := !known || !result.Failed
 		result.Failed = true
 		f.state.Domains[domain] = result
-		return changed
+		return changed, changed
 	}
 	texts := make([]string, 0, len(addresses))
 	for _, address := range addresses {
@@ -742,8 +745,12 @@ func (f *Firewall) resolveOne(ctx context.Context, domain string) bool {
 		texts = texts[:maxDomainAddresses]
 	}
 	at := f.now().UTC()
+	same := known && !result.Failed && slices.Equal(result.Addresses, texts)
+	if same && result.ResolvedAt != nil && at.Sub(*result.ResolvedAt) < answerStoreAge {
+		return false, false
+	}
 	f.state.Domains[domain] = domainResult{Addresses: texts, ResolvedAt: &at}
-	return !known || result.Failed || !slices.Equal(result.Addresses, texts)
+	return !same, true
 }
 
 func lookup(ctx context.Context, name string) ([]netip.Addr, error) {
