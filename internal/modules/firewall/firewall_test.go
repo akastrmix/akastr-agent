@@ -580,6 +580,82 @@ func TestRestartTurnsForwardingOnBeforeTheTable(t *testing.T) {
 	}
 }
 
+// A forward to a domain (Cloud ADR 0120) goes to one of its IPv4 addresses,
+// stays there while the domain keeps it, follows a new one between targets
+// with its old connections cleaned, keeps the last one when a lookup fails,
+// and never goes to an address the table cannot carry.
+func TestForwardToADomainFollowsItsAddress(t *testing.T) {
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, t.TempDir())
+	started(t, f)
+	answers := map[string][]string{"home.example.com": {"198.51.100.9"}, "local.example.com": {"127.0.0.1", "2001:db8::1"}}
+	var failing bool
+	f.resolve = func(_ context.Context, name string) ([]netip.Addr, error) {
+		if failing {
+			return nil, errors.New("lookup failed")
+		}
+		var addresses []netip.Addr
+		for _, a := range answers[name] {
+			addresses = append(addresses, netip.MustParseAddr(a))
+		}
+		return addresses, nil
+	}
+	raw := forwarding(target("off", 22), forward("tcp", 40000, "home.example.com")+","+forward("udp", 40000, "local.example.com"))
+	if code := apply(t, f, raw); code != "" || h.forwards() != "tcp . 40000 : 198.51.100.9 . 40000" {
+		t.Fatalf("code %q, forwards %q", code, h.forwards())
+	}
+	installs := h.installs()
+	answers["home.example.com"] = []string{"198.51.100.1", "198.51.100.9"}
+	f.refresh(context.Background())
+	if h.forwards() != "tcp . 40000 : 198.51.100.9 . 40000" || len(h.forgotten) != 0 {
+		t.Fatalf("a second address moved the forward: %q, forgotten %v", h.forwards(), h.forgotten)
+	}
+	answers["home.example.com"] = []string{"198.51.100.10"}
+	f.refresh(context.Background())
+	if h.forwards() != "tcp . 40000 : 198.51.100.10 . 40000" || h.installs() != installs ||
+		strings.Join(h.forgotten, ",") != "tcp/40000->198.51.100.9:40000" {
+		t.Fatalf("forwards %q, installs %d → %d, forgotten %v", h.forwards(), installs, h.installs(), h.forgotten)
+	}
+	failing = true
+	f.refresh(context.Background())
+	if code := apply(t, f, raw); code != "" || h.forwards() != "tcp . 40000 : 198.51.100.10 . 40000" {
+		t.Fatalf("a failed lookup moved the forward: code %q, forwards %q", code, h.forwards())
+	}
+	status := f.domains()
+	if len(status) != 2 || status[0].Name != "home.example.com" || !status[0].Failed {
+		t.Fatalf("domain status %+v", status)
+	}
+}
+
+// After a restart the table's forwards can be newer than the confirmed
+// target (forwards follow even a refused one): lookups move nothing until
+// Cloud sends its target again.
+func TestForwardsToDomainsWaitForCloudAfterARestart(t *testing.T) {
+	dir := t.TempDir()
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, dir)
+	started(t, f)
+	resolve := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("198.51.100.9")}, nil
+	}
+	f.resolve = resolve
+	apply(t, f, forwarding(target("enforce", 22), forward("tcp", 40000, "home.example.com")))
+	calls := 0
+	h.reachable = func() bool { calls++; return calls == 1 }
+	if code := apply(t, f, forwarding(target("enforce", 23), forward("tcp", 40000, "203.0.113.50"))); code != codeUnconfirmed ||
+		!strings.Contains(h.forwards(), "203.0.113.50") {
+		t.Fatalf("code %q, forwards %q", code, h.forwards())
+	}
+	h.reachable = nil
+	next := newTestFirewall(t, h, dir)
+	next.resolve = resolve
+	started(t, next)
+	next.refresh(context.Background())
+	if !strings.Contains(h.forwards(), "203.0.113.50") {
+		t.Fatalf("a lookup before Cloud's target moved the forwards: %q", h.forwards())
+	}
+}
+
 // A forward the table cannot carry refuses the whole target.
 func TestInvalidForwardsAreRefused(t *testing.T) {
 	for _, bad := range []string{
@@ -591,6 +667,8 @@ func TestInvalidForwardsAreRefused(t *testing.T) {
 		forward("tcp", 22, "0.0.0.0"),
 		forward("tcp", 22, "127.0.0.1"),
 		forward("tcp", 22, "2001:db8::1"),
+		forward("tcp", 22, "Home.example.com"),
+		forward("tcp", 22, "localhost"),
 		`{"protocol":"tcp","port":22,"to":"203.0.113.7"}`,
 	} {
 		raw := forwarding(target("enforce", 22), bad)

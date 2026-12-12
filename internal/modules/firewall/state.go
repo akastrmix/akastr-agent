@@ -60,11 +60,11 @@ func (p persisted) validate() error {
 	if p.SchemaVersion != stateSchema || p.Domains == nil || len(p.Domains) > 3*maxDomains || len(p.Failed) > digestLength {
 		return invalid
 	}
-	if !validForwards(p.Forwards) || len(p.Stale) > maxStale || len(p.ForwardingOpened) > maxBootID {
+	if !validForwards(p.Forwards, false) || len(p.Stale) > maxStale || len(p.ForwardingOpened) > maxBootID {
 		return invalid
 	}
 	for _, old := range p.Stale {
-		if !validForwards([]Forward{old}) {
+		if !validForwards([]Forward{old}, false) {
 			return invalid
 		}
 	}

@@ -1,11 +1,12 @@
 // Package firewall filters what reaches this node from outside and forwards
-// ports to other nodes, as Cloud computes it (Cloud ADR 0109, 0110). The
+// ports to other machines, as Cloud computes it (Cloud ADR 0109, 0110, 0120). The
 // module owns one nftables table for IPv4 and IPv6; Cloud sends typed facts
 // and the module renders the rules, whose skeleton and order are fixed here.
 //
 // Forwards are members, not rules: they follow every target first, whatever
 // the rest of the target does, and IPv4 forwarding is turned on for them at
-// run time and off again only when this Agent turned it on.
+// run time and off again only when this Agent turned it on. A forward to a
+// domain follows its addresses between targets too.
 //
 // Rules only change after a check that a new connection to Cloud still works
 // before and after the change; a target that cuts the node off is undone and
@@ -197,7 +198,7 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 		return codeApplyFailed
 	}
 	f.resolveMissing(ctx, t)
-	forwards, forwardCode := f.openForwarding(ctx, t.Forwards)
+	forwards, forwardCode := f.openForwarding(ctx, f.pointed(t.Forwards))
 	r := render(t, f.state.resolved(), f.placement(forwards))
 	if _, digest, marked := parseMarker(installed); marked {
 		// The forwards follow every target before the rules are compared, so
@@ -271,6 +272,31 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 	return codeUnconfirmed
 }
 
+// pointed gives each forward an address. A domain's is its first usable IPv4,
+// or the one the table forwards to while the domain still has it: a name with
+// several addresses must not move connections at every lookup. A domain
+// without one forwards nothing yet.
+func (f *Firewall) pointed(forwards []Forward) []Forward {
+	result := make([]Forward, 0, len(forwards))
+	for _, forward := range forwards {
+		if !forwardAddress(forward.To) {
+			usable := slices.DeleteFunc(slices.Clone(f.state.Domains[forward.To].Addresses), func(a string) bool { return !forwardAddress(a) })
+			if len(usable) == 0 {
+				continue
+			}
+			to := usable[0]
+			for _, placed := range f.state.Forwards {
+				if placed.Protocol == forward.Protocol && placed.Port == forward.Port && slices.Contains(usable, placed.To) {
+					to = placed.To
+				}
+			}
+			forward.To = to
+		}
+		result = append(result, forward)
+	}
+	return result
+}
+
 func (f *Firewall) placement(forwards []Forward) placement {
 	v4, v6 := f.host.transit()
 	return placement{forwards: forwards, transit4: v4, transit6: v6}
@@ -312,15 +338,21 @@ func (f *Firewall) closeForwarding(ctx context.Context) string {
 	return f.save()
 }
 
+// sortedForwards orders forwards as the state keeps them.
+func sortedForwards(forwards []Forward) []Forward {
+	forwards = slices.Clone(forwards)
+	slices.SortFunc(forwards, func(a, b Forward) int {
+		return cmp.Or(cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Port, b.Port))
+	})
+	return forwards
+}
+
 // placed records the forwards the table now carries. A removed forward, or
 // one whose target changed, leaves its old target to clean: its tracked
 // connections would keep going there. The list is saved before cleaning, so a
 // restart still cleans. With no forward left, forwarding goes back off.
 func (f *Firewall) placed(ctx context.Context, forwards []Forward) string {
-	forwards = slices.Clone(forwards)
-	slices.SortFunc(forwards, func(a, b Forward) int {
-		return cmp.Or(cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Port, b.Port))
-	})
+	forwards = sortedForwards(forwards)
 	now := map[[2]any]Forward{}
 	for _, forward := range forwards {
 		now[[2]any{forward.Protocol, forward.Port}] = forward
@@ -574,17 +606,17 @@ func (f *Firewall) start(ctx context.Context) {
 	}
 }
 
-// refresh resolves every domain again and updates the members in place. The
-// table holds the confirmed target, which is not Cloud's newest while that one
-// failed; the newest one's domains are resolved too, for the status and its
-// next install. A failed update is tried again each round: the next answers
-// may be the same.
+// refresh resolves every domain again, points the forwards to domains at
+// their new addresses and updates the members in place. The table holds the
+// confirmed target, which is not Cloud's newest while that one failed; the
+// newest one's domains are resolved too, for the status and its next install.
+// A failed update is tried again each round: the next answers may be the same.
 func (f *Firewall) refresh(ctx context.Context) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var domains []string
 	for _, t := range []*Target{f.state.Confirmed, f.current} {
-		if t != nil && t.Mode != modeOff {
+		if t != nil {
 			domains = append(domains, t.domains()...)
 		}
 	}
@@ -595,7 +627,9 @@ func (f *Firewall) refresh(ctx context.Context) {
 	}
 	if changed {
 		_ = f.save()
-	} else if !f.membersBehind {
+	}
+	f.followForwards(ctx)
+	if !changed && !f.membersBehind {
 		return
 	}
 	f.membersBehind = false
@@ -617,6 +651,38 @@ func (f *Firewall) refresh(ctx context.Context) {
 		f.membersBehind = true
 		slog.Warn("firewall members not updated; trying again at the next lookup", "error", err.Error())
 	}
+}
+
+// followForwards moves the forwards to domains whose address changed since
+// the last target, as a target would: only the forward members change, and
+// the old address is cleaned. Forwards follow Cloud's newest target, so
+// nothing moves before this process has one: the confirmed target can be
+// older than the forwards the table carries. A failed update is tried again
+// at the next lookup.
+func (f *Firewall) followForwards(ctx context.Context) {
+	t := f.current
+	if t == nil {
+		return
+	}
+	wanted := f.pointed(t.Forwards)
+	if slices.Equal(sortedForwards(wanted), f.state.Forwards) {
+		return
+	}
+	installed, err := f.host.installed(ctx)
+	if err != nil {
+		slog.Warn("forwards not updated; trying again at the next lookup", "error", err.Error())
+		return
+	}
+	if _, _, marked := parseMarker(installed); !marked {
+		// No table of this module: whatever installs it next carries them.
+		return
+	}
+	forwards, _ := f.openForwarding(ctx, wanted)
+	if err := f.host.load(ctx, render(*t, nil, f.placement(forwards)).syncForwarding()); err != nil {
+		slog.Warn("forwards not updated; trying again at the next lookup", "error", err.Error())
+		return
+	}
+	f.placed(ctx, forwards)
 }
 
 // resolveMissing looks up the domains a target names for the first time, so

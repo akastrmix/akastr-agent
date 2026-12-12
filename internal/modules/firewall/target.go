@@ -49,7 +49,8 @@ type Target struct {
 }
 
 // Forward sends what reaches this node on one protocol and port on to another
-// machine (Cloud ADR 0110). Only IPv4.
+// machine (Cloud ADR 0110). Only IPv4. In a target, To may also be a domain the
+// node resolves (Cloud ADR 0120); what the table carries is always an address.
 type Forward struct {
 	Protocol string `json:"protocol"`
 	Port     int    `json:"port"`
@@ -192,16 +193,15 @@ func (t Target) validate() error {
 	if t.Retry < 0 || t.Retry > 1<<53-1 || len(t.Sets) > maxSets || len(t.Ceilings) > maxCeilings || len(t.Rules) > maxRules {
 		return errInvalid
 	}
-	if !validForwards(t.Forwards) {
+	if !validForwards(t.Forwards, true) {
 		return errInvalid
 	}
-	addresses, domains := 0, 0
+	addresses := 0
 	for name, set := range t.Sets {
 		if !setName.MatchString(name) || set.Addresses == nil || set.Domains == nil {
 			return errInvalid
 		}
 		addresses += len(set.Addresses)
-		domains += len(set.Domains)
 		for _, address := range set.Addresses {
 			if _, err := parsePrefix(address); err != nil {
 				return err
@@ -213,7 +213,7 @@ func (t Target) validate() error {
 			}
 		}
 	}
-	if addresses > maxAddresses || domains > maxDomains {
+	if addresses > maxAddresses || len(t.domains()) > maxDomains {
 		return errInvalid
 	}
 	known := func(name string) bool { _, found := t.Sets[name]; return found }
@@ -262,15 +262,16 @@ func (t Target) validate() error {
 }
 
 // validForwards allows one forward per protocol and port, each to a single
-// usable IPv4 address in its canonical form.
-func validForwards(forwards []Forward) bool {
+// usable IPv4 address in its canonical form, or a domain where named allows.
+func validForwards(forwards []Forward, named bool) bool {
 	if len(forwards) > maxForwards {
 		return false
 	}
 	seen := map[[2]any]bool{}
 	for _, f := range forwards {
 		key := [2]any{f.Protocol, f.Port}
-		if (f.Protocol != "tcp" && f.Protocol != "udp") || !validPort(f.Port) || !validPort(f.ToPort) || !forwardAddress(f.To) || seen[key] {
+		to := forwardAddress(f.To) || (named && validDomain(f.To))
+		if (f.Protocol != "tcp" && f.Protocol != "udp") || !validPort(f.Port) || !validPort(f.ToPort) || !to || seen[key] {
 			return false
 		}
 		seen[key] = true
@@ -315,28 +316,40 @@ func parsePrefix(text string) (netip.Prefix, error) {
 	return prefix, nil
 }
 
+// validDomain allows a lower-case name of two labels or more whose last one is
+// not all digits, as no top-level domain is: an address is never a domain.
 func validDomain(name string) bool {
 	if len(name) > maxDomainLength || !strings.Contains(name, ".") {
 		return false
 	}
-	for _, label := range strings.Split(name, ".") {
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
 		if !domainLabel.MatchString(label) {
 			return false
 		}
 	}
-	return true
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
-// domains lists every domain the target names, once each.
+// domains lists every domain the target names, in its sets and as forward
+// targets, once each.
 func (t Target) domains() []string {
 	seen := map[string]bool{}
 	var names []string
+	add := func(domain string) {
+		if !seen[domain] {
+			seen[domain] = true
+			names = append(names, domain)
+		}
+	}
 	for _, set := range t.Sets {
 		for _, domain := range set.Domains {
-			if !seen[domain] {
-				seen[domain] = true
-				names = append(names, domain)
-			}
+			add(domain)
+		}
+	}
+	for _, f := range t.Forwards {
+		if !forwardAddress(f.To) {
+			add(f.To)
 		}
 	}
 	return names
