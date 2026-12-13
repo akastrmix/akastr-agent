@@ -38,9 +38,20 @@ type xray interface {
 	outbounds(ctx context.Context, p xrayRun) ([]string, error)
 	addOutbounds(ctx context.Context, p xrayRun, outbounds []json.RawMessage) error
 	removeOutbounds(ctx context.Context, p xrayRun, tags []string) error
-	replaceRules(ctx context.Context, p xrayRun, rules []json.RawMessage) error
-	// rules says whether the api answers, by listing the rules.
-	rules(ctx context.Context, p xrayRun) error
+	// appendRules adds rules after the last; if one fails, Xray drops the
+	// ones it added and keeps the table it had.
+	appendRules(ctx context.Context, p xrayRun, rules []json.RawMessage) error
+	// removeRules removes the rules with these tags one by one, in this order.
+	removeRules(ctx context.Context, p xrayRun, tags []string) error
+	// rules lists the running rule table in order; an error means the api
+	// does not answer.
+	rules(ctx context.Context, p xrayRun) ([]liveRule, error)
+}
+
+// liveRule is one rule of the running table: its tag and its outbound.
+type liveRule struct {
+	tag      string
+	outbound string
 }
 
 // cli runs the binary of the running Xray, so its commands always match it.
@@ -155,14 +166,39 @@ func (c cli) removeOutbounds(ctx context.Context, p xrayRun, tags []string) erro
 	return err
 }
 
-// replaceRules swaps the whole table: without -append, Xray drops the rules it has.
-func (c cli) replaceRules(ctx context.Context, p xrayRun, rules []json.RawMessage) error {
+// appendRules passes -append: without it, Xray empties the table first and
+// picks routes from it while it builds the new one.
+func (c cli) appendRules(ctx context.Context, p xrayRun, rules []json.RawMessage) error {
 	input, _ := json.Marshal(map[string]any{"routing": map[string]any{"rules": rules}})
-	_, err := c.api(ctx, p, input, "adrules", "stdin:")
+	_, err := c.api(ctx, p, input, "adrules", "-append", "stdin:")
 	return err
 }
 
-func (c cli) rules(ctx context.Context, p xrayRun) error {
-	_, err := c.api(ctx, p, nil, "lsrules")
+// removeRules needs at least one tag: without any, Xray reads one from stdin.
+func (c cli) removeRules(ctx context.Context, p xrayRun, tags []string) error {
+	_, err := c.api(ctx, p, nil, "rmrules", tags...)
 	return err
+}
+
+func (c cli) rules(ctx context.Context, p xrayRun) ([]liveRule, error) {
+	out, err := c.api(ctx, p, nil, "lsrules")
+	if err != nil {
+		return nil, err
+	}
+	// Xray leaves out empty fields: the panel's api rule has no ruleTag, and
+	// an empty table is {}.
+	var list struct {
+		Rules []struct {
+			RuleTag string `json:"ruleTag"`
+			Tag     string `json:"tag"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, errors.New("unreadable rule list")
+	}
+	rules := make([]liveRule, 0, len(list.Rules))
+	for _, r := range list.Rules {
+		rules = append(rules, liveRule{tag: r.RuleTag, outbound: r.Tag})
+	}
+	return rules, nil
 }

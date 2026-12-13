@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,10 +16,12 @@ import (
 	"github.com/akastrmix/akastr-agent/internal/panel"
 )
 
-// fakeNode is a 3x-ui 2.9.4 panel with the Xray it runs, where the module
-// depends on them: the template is read inside a JSON string and saved as a
-// form, a missing outbound test URL is reset, a restart starts Xray from the
-// template, and Xray's rule table is emptied before a failed rebuild.
+// fakeNode is a 3x-ui 2.9.4 panel with the Xray 26.7.28 it runs, where the
+// module depends on them: the template is read inside a JSON string and saved
+// as a form, a missing outbound test URL is reset, and a restart starts Xray
+// from the template. Rules are appended one by one and the table is cut back
+// when one fails or repeats a tag; removal goes tag by tag, a missing tag is no
+// error, and the first error ends the call.
 type fakeNode struct {
 	mu       sync.Mutex
 	template string
@@ -26,13 +29,15 @@ type fakeNode struct {
 	inbounds []panel.Inbound
 	events   []string
 	// The running Xray.
-	pid      int
-	config   map[string]json.RawMessage
-	live     []string // outbound tags
-	table    []json.RawMessage
-	apiUp    bool
-	refuse   bool // xray -test fails
-	breakAdd bool // the next rule table fails part way
+	pid    int
+	config map[string]json.RawMessage
+	live   []string // outbound tags
+	table  []json.RawMessage
+	// steps holds the rule table, by labels, after each change Xray made to it.
+	steps       [][]string
+	refuse      bool // xray -test fails
+	breakAppend bool // the next append fails at its last rule
+	breakRemove int  // the next removal fails after this many tags
 }
 
 func newFakeNode(t *testing.T, template string) (*fakeNode, *Module) {
@@ -69,7 +74,6 @@ func (n *fakeNode) start() {
 	}
 	_ = json.Unmarshal(config["routing"], &routing)
 	n.table = routing.Rules
-	n.apiUp = true
 }
 
 func (n *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -158,25 +162,119 @@ func (n *fakeNode) removeOutbounds(_ context.Context, _ xrayRun, tags []string) 
 	return nil
 }
 
-func (n *fakeNode) replaceRules(_ context.Context, _ xrayRun, rules []json.RawMessage) error {
+func (n *fakeNode) appendRules(_ context.Context, _ xrayRun, rules []json.RawMessage) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.event("rules")
-	if n.breakAdd {
-		n.breakAdd, n.table, n.apiUp = false, nil, false
-		return errInvalid
+	n.event("append " + strconv.Itoa(len(rules)))
+	before := len(n.table)
+	for i, raw := range rules {
+		tag, _ := labelOf(raw)
+		if n.breakAppend && i == len(rules)-1 || slices.Contains(labels(n.table), tag) {
+			n.breakAppend = false
+			n.table = n.table[:before]
+			n.step()
+			return errInvalid
+		}
+		n.table = append(n.table, raw)
+		n.step()
 	}
-	n.table = rules
 	return nil
 }
 
-func (n *fakeNode) rules(context.Context, xrayRun) error {
+func (n *fakeNode) removeRules(_ context.Context, _ xrayRun, tags []string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.apiUp {
-		return errInvalid
+	n.event("rmrules " + strings.Join(tags, " "))
+	for i, tag := range tags {
+		if n.breakRemove > 0 && i == n.breakRemove {
+			n.breakRemove = 0
+			return errInvalid
+		}
+		n.table = slices.DeleteFunc(slices.Clone(n.table), func(raw json.RawMessage) bool {
+			label, _ := labelOf(raw)
+			return label == tag
+		})
+		n.step()
 	}
 	return nil
+}
+
+func (n *fakeNode) rules(context.Context, xrayRun) ([]liveRule, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []liveRule
+	for _, raw := range n.table {
+		var r struct {
+			RuleTag     string `json:"ruleTag"`
+			OutboundTag string `json:"outboundTag"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		out = append(out, liveRule{tag: r.RuleTag, outbound: r.OutboundTag})
+	}
+	return out, nil
+}
+
+func (n *fakeNode) step() { n.steps = append(n.steps, labels(n.table)) }
+
+// labelOf names a rule by its tag, or by its outbound when it has none, as
+// the panel's api rule.
+func labelOf(raw json.RawMessage) (string, string) {
+	var r struct {
+		RuleTag     string `json:"ruleTag"`
+		OutboundTag string `json:"outboundTag"`
+	}
+	_ = json.Unmarshal(raw, &r)
+	if r.RuleTag == "" {
+		return r.OutboundTag, r.OutboundTag
+	}
+	return r.RuleTag, r.OutboundTag
+}
+
+func labels(table []json.RawMessage) []string {
+	out := []string{}
+	for _, raw := range table {
+		label, _ := labelOf(raw)
+		out = append(out, label)
+	}
+	return out
+}
+
+// ruleLabels lists the running rules, the api's first.
+func (n *fakeNode) ruleLabels() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return labels(n.table)
+}
+
+// ruleTargets lists the running rules as outbound tags, the api's first.
+func (n *fakeNode) ruleTargets() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []string
+	for _, raw := range n.table {
+		_, outbound := labelOf(raw)
+		out = append(out, outbound)
+	}
+	return out
+}
+
+// editRules changes the template's rules the way an operator might in the
+// panel, and restarts Xray from it.
+func (n *fakeNode) editRules(t *testing.T, edit func([]json.RawMessage) []json.RawMessage) {
+	t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var config map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(n.template), &config)
+	var routing map[string]json.RawMessage
+	_ = json.Unmarshal(config["routing"], &routing)
+	var rules []json.RawMessage
+	_ = json.Unmarshal(routing["rules"], &rules)
+	routing["rules"], _ = json.Marshal(edit(rules))
+	config["routing"], _ = json.Marshal(routing)
+	raw, _ := json.Marshal(config)
+	n.template = string(raw)
+	n.start()
 }
 
 func (n *fakeNode) savedTemplate(t *testing.T) map[string]json.RawMessage {
@@ -198,19 +296,36 @@ func (n *fakeNode) takeEvents() []string {
 	return events
 }
 
-// ruleTargets lists the running rules as outbound tags, the api's first.
-func (n *fakeNode) ruleTargets() []string {
+func (n *fakeNode) takeSteps() [][]string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var out []string
-	for _, raw := range n.table {
-		var r struct {
-			OutboundTag string `json:"outboundTag"`
+	steps := n.steps
+	n.steps = nil
+	return steps
+}
+
+// noGap checks every table the running Xray went through: the api rule
+// first, then all the old rules and the first of the new ones, or the first
+// of the old ones and all the new ones. Either way a connection gets what the
+// old table or the new one gives it, never the default of an empty table.
+func noGap(t *testing.T, steps [][]string, old, next []string) {
+	t.Helper()
+	for _, step := range steps {
+		ok := len(step) > 0 && step[0] == "api"
+		if ok {
+			rest := step[1:]
+			ok = false
+			for i := 0; i <= len(next) && !ok; i++ {
+				ok = slices.Equal(rest, slices.Concat(old, next[:i]))
+			}
+			for i := 0; i <= len(old) && !ok; i++ {
+				ok = slices.Equal(rest, slices.Concat(old[:i], next))
+			}
 		}
-		_ = json.Unmarshal(raw, &r)
-		out = append(out, r.OutboundTag)
+		if !ok {
+			t.Fatalf("the rule table went through %v between %v and %v", step, old, next)
+		}
 	}
-	return out
 }
 
 // A template as the operator left it before the takeover.
@@ -226,6 +341,25 @@ const panelTemplate = `{
    {"type": "field", "ip": ["geoip:private"], "outboundTag": "blocked"},
    {"type": "field", "domain": ["geosite:openai"], "outboundTag": "manual-us"}]}
 }`
+
+// What an Agent that numbered its rules ak-r-N left in the template and in Xray.
+const numberedTemplate = `{
+ "api": {"tag": "api", "services": ["HandlerService", "LoggerService", "StatsService", "RoutingService"]},
+ "inbounds": [{"tag": "api", "listen": "127.0.0.1", "port": 62789, "protocol": "tunnel"}],
+ "outbounds": [{"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "AsIs", "redirect": "", "noises": []}},
+  {"tag": "blocked", "protocol": "blackhole", "settings": {}}],
+ "routing": {"domainStrategy": "AsIs",
+  "rules": [{"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
+   {"type": "field", "ruleTag": "ak-r-1", "ip": ["geoip:private"], "outboundTag": "blocked"},
+   {"type": "field", "ruleTag": "ak-r-2", "protocol": ["bittorrent"], "outboundTag": "blocked"}]}
+}`
+
+var (
+	private    = Rule{IPs: []string{"geoip:private"}, Outbound: "blocked"}
+	bittorrent = Rule{Protocols: []string{"bittorrent"}, Outbound: "blocked"}
+	cnDirect   = Rule{Inbounds: []int{9}, Sources: []string{"geoip:cn"}, Outbound: "direct"}
+	ads        = Rule{Domains: []string{"geosite:category-ads-all"}, Outbound: "blocked"}
+)
 
 func target(t *testing.T, defaultOutbound string, outbounds []string, rules ...Rule) json.RawMessage {
 	t.Helper()
@@ -255,6 +389,18 @@ func apply(t *testing.T, m *Module, raw json.RawMessage) string {
 	return codes[Key]
 }
 
+// applied applies rules with no owned outbounds and returns the tags of the
+// running rules after the api's.
+func applied(t *testing.T, n *fakeNode, m *Module, rules ...Rule) []string {
+	t.Helper()
+	if code := apply(t, m, target(t, "direct", nil, rules...)); code != "" {
+		t.Fatalf("apply: %s", code)
+	}
+	n.takeEvents()
+	n.takeSteps()
+	return n.ruleLabels()[1:]
+}
+
 func TestTakeoverRewritesOnlyTheManagedParts(t *testing.T) {
 	n, m := newFakeNode(t, panelTemplate)
 	code := apply(t, m, target(t, "direct", []string{"ak-o-11111111-aaaaaaaa"},
@@ -265,8 +411,9 @@ func TestTakeoverRewritesOnlyTheManagedParts(t *testing.T) {
 		t.Fatalf("takeover failed: %s", code)
 	}
 	// Tested before it is written; written before Xray restarts into it. The
-	// first takeover restarts because only a restart adds the api service.
-	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "restart", "rules"}) {
+	// first takeover restarts because only a restart adds the api service, and
+	// Xray starts with the target's rules already.
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "restart"}) {
 		t.Fatalf("takeover steps: %v", events)
 	}
 	saved := n.savedTemplate(t)
@@ -314,18 +461,18 @@ func TestTakeoverRewritesOnlyTheManagedParts(t *testing.T) {
 	_ = json.Unmarshal(routing["rules"], &rules)
 	if rules[3]["inboundTag"].([]any)[0] != "inbound-9" || rules[3]["sourceIP"].([]any)[0] != "geoip:cn" ||
 		rules[3]["network"] != "tcp,udp" || rules[2]["user"].([]any)[0] != "ak-zhang" ||
-		rules[1]["ruleTag"] != "ak-r-1" {
+		!regexp.MustCompile(`^ak-r-[0-9a-f]{8}-1$`).MatchString(rules[1]["ruleTag"].(string)) {
 		t.Errorf("template rules: %s", routing["rules"])
 	}
 
-	// The same target again changes nothing but replaces the table once more.
+	// The same target again touches nothing.
 	if code := apply(t, m, target(t, "direct", []string{"ak-o-11111111-aaaaaaaa"},
 		Rule{IPs: []string{"geoip:private"}, Outbound: "blocked"},
 		Rule{Users: []string{"ak-zhang"}, Domains: []string{"geosite:openai"}, Outbound: "ak-o-11111111-aaaaaaaa"},
 		Rule{Inbounds: []int{9}, Sources: []string{"geoip:cn"}, Networks: "tcp,udp", Outbound: "direct"})); code != "" {
 		t.Fatal(code)
 	}
-	if events := n.takeEvents(); !slices.Equal(events, []string{"rules"}) {
+	if events := n.takeEvents(); len(events) != 0 {
 		t.Fatalf("reapplying: %v", events)
 	}
 }
@@ -337,6 +484,7 @@ func TestChangesApplyLiveAndRemoveOnlyOwnedOutbounds(t *testing.T) {
 		t.Fatal(code)
 	}
 	n.takeEvents()
+	oldRule := n.ruleLabels()[1]
 	// Outbounds someone added to the running Xray by hand are not Cloud's.
 	n.mu.Lock()
 	n.live = append(n.live, "operator-test")
@@ -346,7 +494,7 @@ func TestChangesApplyLiveAndRemoveOnlyOwnedOutbounds(t *testing.T) {
 		t.Fatal(code)
 	}
 	// Added before the rules point at it, removed after they no longer do; no restart.
-	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "add " + next, "rules", "remove " + old}) {
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "add " + next, "append 1", "rmrules " + oldRule, "remove " + old}) {
 		t.Fatalf("live change: %v", events)
 	}
 	n.mu.Lock()
@@ -356,6 +504,142 @@ func TestChangesApplyLiveAndRemoveOnlyOwnedOutbounds(t *testing.T) {
 		t.Fatalf("running outbounds: %v", live)
 	}
 	if got := n.ruleTargets(); !slices.Equal(got, []string{"api", next}) {
+		t.Fatalf("running rules: %v", got)
+	}
+}
+
+// Xray picks routes without a lock: the new rules go in after the old ones
+// and the old ones leave from the last up, so the table is never empty.
+func TestRuleChangeNeverLeavesAGap(t *testing.T) {
+	n, m := newFakeNode(t, panelTemplate)
+	old := applied(t, n, m, private, bittorrent, cnDirect)
+	if code := apply(t, m, target(t, "direct", nil, private, ads)); code != "" {
+		t.Fatal(code)
+	}
+	next := n.ruleLabels()[1:]
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "append 2", "rmrules " + old[2] + " " + old[1] + " " + old[0]}) {
+		t.Fatalf("rule change: %v", events)
+	}
+	noGap(t, n.takeSteps(), old, next)
+	if got := n.ruleTargets(); !slices.Equal(got, []string{"api", "blocked", "blocked"}) || slices.ContainsFunc(next, func(tag string) bool { return slices.Contains(old, tag) }) {
+		t.Fatalf("running rules: %v %v", got, next)
+	}
+	saved := n.savedTemplate(t)
+	var routing struct {
+		Rules []json.RawMessage `json:"rules"`
+	}
+	_ = json.Unmarshal(saved["routing"], &routing)
+	if got := labels(routing.Rules); !slices.Equal(got, n.ruleLabels()) {
+		t.Fatalf("template rules %v, running %v", got, n.ruleLabels())
+	}
+}
+
+func TestNumberedRulesAreSwappedWithoutARestart(t *testing.T) {
+	n, m := newFakeNode(t, numberedTemplate)
+	if code := apply(t, m, target(t, "direct", nil, private, bittorrent)); code != "" {
+		t.Fatal(code)
+	}
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "append 2", "rmrules ak-r-2 ak-r-1"}) {
+		t.Fatalf("upgrade: %v", events)
+	}
+	next := n.ruleLabels()[1:]
+	noGap(t, n.takeSteps(), []string{"ak-r-1", "ak-r-2"}, next)
+	if len(next) != 2 || !regexp.MustCompile(`^ak-r-[0-9a-f]{8}-2$`).MatchString(next[1]) {
+		t.Fatalf("running rules: %v", next)
+	}
+}
+
+// After a restart from a template edited in the panel, the module cannot tell
+// which rules to keep: it restarts Xray once from the target it saved.
+func TestOddRuleTablesRestartXrayOnce(t *testing.T) {
+	foreign := json.RawMessage(`{"type":"field","domain":["geosite:google"],"outboundTag":"direct"}`)
+	cases := map[string]func([]json.RawMessage) []json.RawMessage{
+		"a rule added in the panel": func(r []json.RawMessage) []json.RawMessage { return slices.Insert(r, 1, foreign) },
+		"the api rule moved":        func(r []json.RawMessage) []json.RawMessage { return []json.RawMessage{r[1], r[0], r[2]} },
+		"a rule removed":            func(r []json.RawMessage) []json.RawMessage { return []json.RawMessage{r[0], r[2]} },
+		"rules reordered":           func(r []json.RawMessage) []json.RawMessage { return []json.RawMessage{r[0], r[2], r[1]} },
+	}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			n, m := newFakeNode(t, panelTemplate)
+			want := applied(t, n, m, private, bittorrent)
+			n.editRules(t, edit)
+			if code := apply(t, m, target(t, "direct", nil, private, bittorrent)); code != "" {
+				t.Fatal(code)
+			}
+			if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "restart"}) {
+				t.Fatalf("recovery: %v", events)
+			}
+			if got := n.ruleLabels(); !slices.Equal(got, append([]string{"api"}, want...)) {
+				t.Fatalf("after recovery: %v", got)
+			}
+		})
+	}
+}
+
+func TestEmptyTargetOnlyRemoves(t *testing.T) {
+	n, m := newFakeNode(t, panelTemplate)
+	old := applied(t, n, m, private, bittorrent)
+	if code := apply(t, m, target(t, "direct", nil)); code != "" {
+		t.Fatal(code)
+	}
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "rmrules " + old[1] + " " + old[0]}) {
+		t.Fatalf("emptying: %v", events)
+	}
+	noGap(t, n.takeSteps(), old, nil)
+	if got := n.ruleLabels(); !slices.Equal(got, []string{"api"}) {
+		t.Fatalf("running rules: %v", got)
+	}
+}
+
+func TestFailedAppendKeepsTheOldTable(t *testing.T) {
+	n, m := newFakeNode(t, panelTemplate)
+	old := applied(t, n, m, private)
+	n.breakAppend = true
+	if code := apply(t, m, target(t, "direct", nil, private, ads)); code != codeApplyFailed {
+		t.Fatalf("code %q", code)
+	}
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "append 2"}) {
+		t.Fatalf("failed append: %v", events)
+	}
+	if got := n.ruleLabels(); !slices.Equal(got, append([]string{"api"}, old...)) {
+		t.Fatalf("after the failure: %v", got)
+	}
+	steps := n.takeSteps()
+	if code := apply(t, m, target(t, "direct", nil, private, ads)); code != "" {
+		t.Fatal(code)
+	}
+	if events := n.takeEvents(); !slices.Equal(events, []string{"append 2", "rmrules " + old[0]}) {
+		t.Fatalf("next pass: %v", events)
+	}
+	next := n.ruleLabels()[1:]
+	noGap(t, append(steps, n.takeSteps()...), old, next)
+	if len(next) != 2 {
+		t.Fatalf("running rules: %v", next)
+	}
+}
+
+func TestFailedRemovalFinishesNextPass(t *testing.T) {
+	n, m := newFakeNode(t, panelTemplate)
+	old := applied(t, n, m, private, bittorrent, cnDirect)
+	n.breakRemove = 1
+	if code := apply(t, m, target(t, "direct", nil, ads)); code != codeApplyFailed {
+		t.Fatalf("code %q", code)
+	}
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "append 1", "rmrules " + old[2] + " " + old[1] + " " + old[0]}) {
+		t.Fatalf("failed removal: %v", events)
+	}
+	next := n.ruleLabels()[3:]
+	steps := n.takeSteps()
+	if code := apply(t, m, target(t, "direct", nil, ads)); code != "" {
+		t.Fatal(code)
+	}
+	// The new rule is there already: only the rest of the old ones go.
+	if events := n.takeEvents(); !slices.Equal(events, []string{"rmrules " + old[1] + " " + old[0]}) {
+		t.Fatalf("next pass: %v", events)
+	}
+	noGap(t, append(steps, n.takeSteps()...), old, next)
+	if got := n.ruleLabels(); !slices.Equal(got, append([]string{"api"}, next...)) {
 		t.Fatalf("running rules: %v", got)
 	}
 }
@@ -384,7 +668,7 @@ func TestDefaultOutboundChangeRestartsXray(t *testing.T) {
 	if code := apply(t, m, target(t, exit, []string{exit})); code != "" {
 		t.Fatal(code)
 	}
-	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "restart", "rules"}) {
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "restart"}) {
 		t.Fatalf("default outbound change: %v", events)
 	}
 	n.mu.Lock()
@@ -392,26 +676,6 @@ func TestDefaultOutboundChangeRestartsXray(t *testing.T) {
 	n.mu.Unlock()
 	if first != exit {
 		t.Fatalf("default outbound %s", first)
-	}
-}
-
-func TestLostRuleTableIsRestoredByARestart(t *testing.T) {
-	n, m := newFakeNode(t, panelTemplate)
-	if code := apply(t, m, target(t, "direct", nil, Rule{IPs: []string{"geoip:private"}, Outbound: "blocked"})); code != "" {
-		t.Fatal(code)
-	}
-	n.takeEvents()
-	n.breakAdd = true
-	if code := apply(t, m, target(t, "direct", nil, Rule{Protocols: []string{"bittorrent"}, Outbound: "blocked"})); code != codeApplyFailed {
-		t.Fatalf("code %q", code)
-	}
-	// The emptied table took the api with it; Xray restarted from the template,
-	// which already holds the new rules.
-	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save", "rules", "restart"}) {
-		t.Fatalf("recovery: %v", events)
-	}
-	if got := n.ruleTargets(); !slices.Equal(got, []string{"api", "blocked"}) || !n.apiUp {
-		t.Fatalf("after recovery: %v api %v", got, n.apiUp)
 	}
 }
 
@@ -439,7 +703,7 @@ func TestRulesReachTheNodesOwnOutbounds(t *testing.T) {
 	if code := apply(t, m, target(t, "direct", nil, Rule{Users: []string{"ak-li"}, Outbound: "r-home"})); code != "" {
 		t.Fatal(code)
 	}
-	if events := n.takeEvents(); !slices.Equal(events, []string{"rules"}) {
+	if events := n.takeEvents(); len(events) != 0 {
 		t.Fatalf("second pass: %v", events)
 	}
 	n.mu.Lock()

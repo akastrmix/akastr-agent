@@ -108,15 +108,6 @@ func isAPIRule(raw json.RawMessage) bool {
 	return false
 }
 
-// apiRule is the first rule of a template managedTemplate built.
-func apiRule(template map[string]json.RawMessage) json.RawMessage {
-	var routing struct {
-		Rules []json.RawMessage `json:"rules"`
-	}
-	_ = json.Unmarshal(template["routing"], &routing)
-	return routing.Rules[0]
-}
-
 func outboundJSON(o Outbound) json.RawMessage {
 	var config map[string]json.RawMessage
 	_ = json.Unmarshal(o.Config, &config)
