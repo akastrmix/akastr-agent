@@ -558,6 +558,14 @@ func TestOddRuleTablesRestartXrayOnce(t *testing.T) {
 		"the api rule moved":        func(r []json.RawMessage) []json.RawMessage { return []json.RawMessage{r[1], r[0], r[2]} },
 		"a rule removed":            func(r []json.RawMessage) []json.RawMessage { return []json.RawMessage{r[0], r[2]} },
 		"rules reordered":           func(r []json.RawMessage) []json.RawMessage { return []json.RawMessage{r[0], r[2], r[1]} },
+		// 3x-ui's settings page edits a rule in place and keeps its tag.
+		"a rule edited under its tag": func(r []json.RawMessage) []json.RawMessage {
+			var rule map[string]any
+			_ = json.Unmarshal(r[1], &rule)
+			rule["ip"] = []string{"geoip:private", "geoip:cn"}
+			r[1], _ = json.Marshal(rule)
+			return r
+		},
 	}
 	for name, edit := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -573,7 +581,34 @@ func TestOddRuleTablesRestartXrayOnce(t *testing.T) {
 			if got := n.ruleLabels(); !slices.Equal(got, append([]string{"api"}, want...)) {
 				t.Fatalf("after recovery: %v", got)
 			}
+			var routing struct {
+				Rules []json.RawMessage `json:"rules"`
+			}
+			_ = json.Unmarshal(n.savedTemplate(t)["routing"], &routing)
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			for i, raw := range routing.Rules {
+				if string(canonical(n.table[i])) != string(canonical(raw)) {
+					t.Fatalf("running rule %s, saved %s", n.table[i], raw)
+				}
+			}
 		})
+	}
+}
+
+// Rules edited in the panel without a restart stay out of Xray: only the
+// template needs writing again.
+func TestRuleEditedWithoutARestartRestartsNothing(t *testing.T) {
+	n, m := newFakeNode(t, panelTemplate)
+	applied(t, n, m, private, bittorrent)
+	n.mu.Lock()
+	n.template = strings.Replace(n.template, `"geoip:private"`, `"geoip:private","geoip:cn"`, 1)
+	n.mu.Unlock()
+	if code := apply(t, m, target(t, "direct", nil, private, bittorrent)); code != "" {
+		t.Fatal(code)
+	}
+	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save"}) {
+		t.Fatalf("template edit: %v", events)
 	}
 }
 

@@ -259,8 +259,10 @@ func (m *Module) apply(ctx context.Context, t Target) string {
 	// Only a restart adds the api service, Xray's default outbound is the
 	// first one it started with, and the built-in outbounds change only with a
 	// restart: someone may have edited them in the panel and restarted Xray.
+	// The same holds for a rule edited in place under its tag, as 3x-ui's
+	// settings page does: the running tags still match the target's.
 	if !hasService(running.config, routingService) || firstOutbound(running.config) != t.DefaultOutbound ||
-		!bytes.Equal(builtinOutbounds(running.config), builtinOutbounds(next)) {
+		!bytes.Equal(builtinOutbounds(running.config), builtinOutbounds(next)) || editedRules(running.config, rules, tags) {
 		if running, err = m.restart(ctx, running); err != nil || firstOutbound(running.config) != t.DefaultOutbound {
 			return codeRestartFailed
 		}
@@ -365,11 +367,13 @@ func (m *Module) restart(ctx context.Context, old xrayRun) (xrayRun, error) {
 // planRules is how the running table becomes the target's tags. The panel's
 // api rule stays first. Unless the target's rules are all there already in
 // order, they go after the Agent's old ones, which then go from the last up:
-// Xray picks routes without a lock, and this way every connection meets
-// either the old table in full or the new one in full, never an empty one.
-// ok is false for a table of any other shape.
+// Xray picks routes without a lock, and this way every connection meets the
+// old table in full or the new one in full, never an empty one. Only with
+// IPIfNonMatch, while the old rules are being removed, Xray's second pass by
+// IP may meet an old IP rule ahead of the new ones. ok is false for a table
+// of any other shape.
 func planRules(live []liveRule, target []string) (appendAll bool, old []string, ok bool) {
-	if len(live) == 0 || live[0].outbound != "api" || strings.HasPrefix(live[0].tag, rulePrefix) {
+	if len(live) == 0 || live[0].outbound != "api" {
 		return false, nil, false
 	}
 	wanted := make(map[string]bool, len(target))
@@ -395,6 +399,32 @@ func planRules(live []liveRule, target []string) (appendAll bool, old []string, 
 		return true, old, true
 	}
 	return false, nil, false
+}
+
+// editedRules says whether the running Xray started with one of the target's
+// rule tags on other contents. 3x-ui starts Xray with the template's rules as
+// they are, and the Agent never writes two contents under one tag.
+func editedRules(config map[string]json.RawMessage, rules []json.RawMessage, tags []string) bool {
+	want := make(map[string][]byte, len(tags))
+	for i, tag := range tags {
+		want[tag] = canonical(rules[i])
+	}
+	var routing struct {
+		Rules []json.RawMessage `json:"rules"`
+	}
+	_ = json.Unmarshal(config["routing"], &routing)
+	for _, raw := range routing.Rules {
+		var rule struct {
+			RuleTag string `json:"ruleTag"`
+		}
+		if json.Unmarshal(raw, &rule) != nil {
+			continue
+		}
+		if target, found := want[rule.RuleTag]; found && !bytes.Equal(canonical(raw), target) {
+			return true
+		}
+	}
+	return false
 }
 
 // xrayRule is one rule as Xray takes it. "type" is what 3x-ui writes on every
