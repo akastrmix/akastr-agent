@@ -315,8 +315,15 @@ var families = []family{
 // and address family where it names sets.
 func ruleMatches(r Rule) []string {
 	protocol := func(f family) string {
-		if r.Protocol == "ping" {
+		switch r.Protocol {
+		case "ping":
 			return f.icmp + " type echo-request"
+		case "udp":
+			// A UDP port no socket takes is left to the final rule instead of
+			// accepted: the kernel would answer it with port unreachable, which
+			// tells a scanner the node is there. The Xray ephemeral range is
+			// open to everyone while only a few of its ports are in use.
+			return fmt.Sprintf("udp dport %s socket transparent { 0, 1 }", ports(r.Ports))
 		}
 		return fmt.Sprintf("%s dport %s", r.Protocol, ports(r.Ports))
 	}

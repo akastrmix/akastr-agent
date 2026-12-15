@@ -121,6 +121,7 @@ func TestRulesInARealKernel(t *testing.T) {
 	for _, port := range []int{5001, 5002, 5003} {
 		echo(t, node, fmt.Sprintf(":%d", port))
 	}
+	taggedEcho(t, node, "udp", ":5101", "N")
 	echo(t, peer, ":6001")
 	inbound := dial(t, peer, "10.201.0.1:5001")
 	outbound := dial(t, node, "10.201.0.2:6001")
@@ -139,10 +140,36 @@ func TestRulesInARealKernel(t *testing.T) {
 		}
 		return err == nil
 	}
+	// udpAnswer is what a new UDP source gets from a node port: the tag of the
+	// program that took it, "unreachable" for the kernel's answer that nothing
+	// is on the port, or "" when nothing comes back.
+	udpAnswer := func(port int) string {
+		var c net.Conn
+		var err error
+		inNamespace(t, peer, func() { c, err = net.Dial("udp4", fmt.Sprintf("10.201.0.1:%d", port)) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(time.Second))
+		if _, err := c.Write([]byte("1")); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 512)
+		n, err := c.Read(buf)
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return "unreachable"
+		}
+		if err != nil || n == 0 {
+			return ""
+		}
+		return strings.Fields(string(buf[:n]))[0]
+	}
 	put := func(mode, sets, blocked, ceilings string) {
 		t.Helper()
 		raw := `{"mode":"` + mode + `","retry":0,"sets":` + sets + `,"blocked":` + blocked + `,"exempt":null,"ceilings":` + ceilings + `,
-			"rules":[{"action":"allow","sources":"any","protocol":"tcp","ports":[[5001,5002]]}],"forwards":[]}`
+			"rules":[{"action":"allow","sources":"any","protocol":"tcp","ports":[[5001,5002]]},
+				{"action":"allow","sources":"any","protocol":"udp","ports":[[5101,5102]]}],"forwards":[]}`
 		codes, err := f.Apply(context.Background(), map[string]json.RawMessage{Key: json.RawMessage(raw)})
 		if err != nil || codes[Key] != "" {
 			t.Fatalf("Apply(%s) = %v, %v", mode, codes, err)
@@ -169,6 +196,9 @@ func TestRulesInARealKernel(t *testing.T) {
 	if !recorded[5003] || recorded[5009] {
 		t.Fatalf("observe recorded %v, want the listening 5003 and not the closed 5009", recorded)
 	}
+	if got := udpAnswer(5102); got != "unreachable" {
+		t.Fatalf("observe: empty UDP port answered %q, want the kernel's port unreachable", got)
+	}
 
 	// Replacing the whole table keeps established connections; enforce drops
 	// what no rule allows.
@@ -177,6 +207,15 @@ func TestRulesInARealKernel(t *testing.T) {
 	alive("existing outbound after replace", outbound, true)
 	if reaches(5003) || !reaches(5001) {
 		t.Fatal("enforce let through what it should not, or blocked an allowed port")
+	}
+	// An allowed UDP range, like Xray's ephemeral one, still takes a new source
+	// on a port a program listens on, while an empty port says nothing: port
+	// unreachable would tell a scanner the node is there.
+	if got := udpAnswer(5101); got != "N" {
+		t.Fatalf("enforce: listening UDP port in an allowed range answered %q, want the program", got)
+	}
+	if got := udpAnswer(5102); got != "" {
+		t.Fatalf("enforce: empty UDP port in an allowed range answered %q, want nothing", got)
 	}
 
 	// A ceiling caps the port even though a manual rule allows it.
