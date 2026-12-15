@@ -37,6 +37,22 @@ jobs:
           for script in scripts/*.sh; do sh -n "$script"; done
           sh scripts/verify-ipquality-source.sh
 
+      # The firewall tests that install the real rules in network namespaces skip
+      # without root, nft and the netfilter modules. Only this step gives them all
+      # three, and it fails if they skip anyway.
+      - name: Run the firewall rules in a real kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -x /usr/sbin/nft ] || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables; }
+          sudo modprobe -a nf_conntrack nf_conntrack_netlink nf_nat nft_chain_nat nft_nat nft_masq nft_ct nft_socket \
+            veth bridge nft_fib_inet nft_fib_ipv4 nft_fib_ipv6
+          go test -c -o "$RUNNER_TEMP/firewall.test" ./internal/modules/firewall
+          cd internal/modules/firewall
+          sudo "$RUNNER_TEMP/firewall.test" -test.run 'InARealKernel' -test.count=1 -test.v | tee "$RUNNER_TEMP/kernel.log"
+          grep -q -- '--- PASS: TestRulesInARealKernel' "$RUNNER_TEMP/kernel.log"
+          grep -q -- '--- PASS: TestForwardingInARealKernel' "$RUNNER_TEMP/kernel.log"
+
       - name: Build and verify release assets
         shell: bash
         run: |
