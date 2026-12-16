@@ -49,9 +49,9 @@ jobs:
             veth bridge nft_fib_inet nft_fib_ipv4 nft_fib_ipv6
           go test -c -o "$RUNNER_TEMP/firewall.test" ./internal/modules/firewall
           cd internal/modules/firewall
-          sudo "$RUNNER_TEMP/firewall.test" -test.run 'InARealKernel' -test.count=1 -test.v | tee "$RUNNER_TEMP/kernel.log"
-          grep -q -- '--- PASS: TestRulesInARealKernel' "$RUNNER_TEMP/kernel.log"
-          grep -q -- '--- PASS: TestForwardingInARealKernel' "$RUNNER_TEMP/kernel.log"
+          sudo "$RUNNER_TEMP/firewall.test" -test.run '^(TestRulesInARealKernel|TestForwardingInARealKernel)$' -test.count=1 -test.v | tee "$RUNNER_TEMP/kernel.log"
+          grep -q -- '^--- PASS: TestRulesInARealKernel (' "$RUNNER_TEMP/kernel.log"
+          grep -q -- '^--- PASS: TestForwardingInARealKernel (' "$RUNNER_TEMP/kernel.log"
 
       - name: Build and verify release assets
         shell: bash
