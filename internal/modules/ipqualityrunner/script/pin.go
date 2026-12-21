@@ -17,10 +17,15 @@ import (
 // The official script is pinned by commit and digest. Each pin is stored under
 // its own digest, so a candidate that changes the pin never alters the script
 // used by the deployment it may roll back to.
+//
+// 7eb9bd0b is upstream's last AGPLv3 commit. From 4d535ad5 (2026-12-12) it is
+// under XYCS-1.0, which binds a service like this one to show upstream's
+// sponsor ads, report every run to its counter and publish the wrapper's
+// source; settle that with the owner before pinning anything newer.
 const (
-	PinnedCommit  = "625a7750e34ab10f5f70c9f806e654f6d066ad9a"
-	PinnedVersion = "625a7750e34a"
-	PinnedSHA256  = "5dd9e105cbf39bcbcf4143339ae9c2a6335a123690135097847e8b39b9c2a8ea"
+	PinnedCommit  = "7eb9bd0be893e9fe639afa1f0978242ddbd80309"
+	PinnedVersion = "7eb9bd0be893"
+	PinnedSHA256  = "7e2004d84d42d154da92ddcf24fc0408eea18992d38e5e17aeec528d11f46363"
 )
 
 // Debian packages that provide requiredCommands. Keep each list on one line:
