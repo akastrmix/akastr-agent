@@ -10,7 +10,7 @@
 
 ## 2. 主控边界
 
-AkastrCloud 持有所有持久业务决策。Agent 不知道 Telegram 用户、订阅、每日限额、通知偏好、ChangeIP 预设或自动更换规则。
+AkastrCloud 持有所有持久业务决策。Agent 不知道客户、订阅、每日限额、通知偏好、ChangeIP 预设或自动更换规则。
 
 主控派发一次 IPQuality 前必须同时取得两种资源：
 

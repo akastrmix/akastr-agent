@@ -2,7 +2,7 @@
 
 按任务从 [README.md](README.md) 定位实现、权威文档和验证入口，不默认通读整个 docs。
 
-两人维护的个人项目：两位开发者各自在 Debian 机器上开发，约定不同时提交或发布，直接在 `main` 上工作；Agent 运行在 Debian 12/13 节点上，优先保证节点操作安全、可恢复、状态可解释。本机仓库：AkastrCloud 在 `/root/AkastrCloud`，AkastrAgent 在 `/root/AkastrAgent`；涉及时先读目标仓库的 `AGENTS.md` 与 `README.md`，路径不存在再查找，不改用同名前缀的其他目录。
+两人维护的个人项目：两位开发者（文档里的“主人”）各自在 Debian 机器上开发，约定不同时提交或发布，直接在 `main` 上工作；Agent 运行在 Debian 12/13 节点上，优先保证节点操作安全、可恢复、状态可解释。本机仓库：AkastrCloud 在 `/root/AkastrCloud`，AkastrAgent 在 `/root/AkastrAgent`；涉及时先读目标仓库的 `AGENTS.md` 与 `README.md`，路径不存在再查找，不改用同名前缀的其他目录。
 
 ## 1) 安全与边界
 

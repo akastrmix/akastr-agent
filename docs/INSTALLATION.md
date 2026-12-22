@@ -140,7 +140,7 @@ journalctl -u akastr-agent.service -n 100 --no-pager
 
 ## 6. 日常使用
 
-Agent 没有供操作者绕过主控的本地换 IP 或 IPQuality 命令。用户从 AkastrCloud/Carpool 发起延迟立即更换、预设更换、自动定时更换和 IPQuality 查询。
+Agent 没有供操作者绕过主控的本地换 IP 或 IPQuality 命令。客户与主人从 AkastrCloud/Carpool 发起延迟立即更换、预设更换、自动定时更换和 IPQuality 查询。
 
 Agent 每次连上都通过 WSS 上报当前公网地址，之后地址变化时再次上报。缓存失效与客户通知由 AkastrCloud 处理（[Cloud 通知与两个 Bot](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/notifications.md)）。
 
@@ -158,7 +158,7 @@ systemctl restart akastr-agent.service
 
 ## 7. 更新、状态与卸载
 
-普通配置修改不需要重新运行安装命令。在 Cloud 的添加/编辑表单管理同一套完整参数，curl 原文、程序路径和 SOCKS5 登录会回填；Cloud 加密保存，管理员读取时解密，密码可显示。节点上的自定义程序由操作者准备。新增 Agent 功能由维护者发布新版本。两种变更都由主控保存为节点的目标版本与配置，再由 Agent 自动应用：
+普通配置修改不需要重新运行安装命令。在 Cloud 的添加/编辑表单管理同一套完整参数，curl 原文、程序路径和 SOCKS5 登录会回填；Cloud 加密保存，主人读取时解密，密码可显示。节点上的自定义程序由操作者准备。新增 Agent 功能由主人发布新版本。两种变更都由主控保存为节点的目标版本与配置，再由 Agent 自动应用：
 
 ```mermaid
 flowchart TD
@@ -181,7 +181,7 @@ flowchart TD
 journalctl -u akastr-agent.service -n 100 --no-pager
 ```
 
-Agent 不提供 `--update` 或本地回退 CLI。自动更新不重写 systemd unit，也不安装 Debian 依赖包；需要改变这些内容的版本，由维护者在发布说明中写明已有节点的处理方式（通常是重跑后台一键命令）。节点上由操作者自行提供的 ChangeIP 程序仍由操作者维护。
+Agent 不提供 `--update` 或本地回退 CLI。自动更新不重写 systemd unit，也不安装 Debian 依赖包；需要改变这些内容的版本，由主人在发布说明中写明已有节点的处理方式（通常是重跑后台一键命令）。节点上由操作者自行提供的 ChangeIP 程序仍由操作者维护。
 
 日常状态直接从 systemd 读取，不需要再次下载安装器或使用机器 token：
 
@@ -195,7 +195,7 @@ systemctl --no-pager --full status akastr-agent.service
 curl -fsSL https://github.com/akastrmix/akastr-agent/releases/download/<版本>/install.sh | sh -s -- --uninstall --confirm-destroy-local-agent
 ```
 
-卸载命令先下载并核对当前批准版本的程序，由它完成卸载：停止唯一 service；用与“关掉模块”相同的清理删除各模块留在进程外的东西（防火墙规则表与经它转发、尚未结束的连接，Agent 自己打开的 IPv4 转发开关，限速规则，诊断临时单元）；再永久删除该 unit、`/etc/akastr-agent`、`/var/lib/akastr-agent`、`/usr/local/lib/akastr-agent`、private key 和本地执行记录。中途失败直接重跑同一卸载命令。执行记录删除后，若主控仍有该节点未完成的任务，重装会被主控拒绝，直到管理员处理这些任务。操作者自行管理的固定 ChangeIP 程序不受影响。它不会自动删除后台节点。
+卸载命令先下载并核对当前批准版本的程序，由它完成卸载：停止唯一 service；用与“关掉模块”相同的清理删除各模块留在进程外的东西（防火墙规则表与经它转发、尚未结束的连接，Agent 自己打开的 IPv4 转发开关，限速规则，诊断临时单元）；再永久删除该 unit、`/etc/akastr-agent`、`/var/lib/akastr-agent`、`/usr/local/lib/akastr-agent`、private key 和本地执行记录。中途失败直接重跑同一卸载命令。执行记录删除后，若主控仍有该节点未完成的任务，重装会被主控拒绝，直到主人处理这些任务。操作者自行管理的固定 ChangeIP 程序不受影响。它不会自动删除后台节点。
 
 3x-ui 节点上，这份执行记录里也有每个受管客户端已执行过的流量重置。面板里还留着受管客户端时（没重装 3x-ui，或重装系统后恢复了 3x-ui 备份），新装的 Agent 不知道哪些重置做过，会把开通满一个计量周期的客户端流量再清零一次，这台节点上客户本周期的已用流量因此变少。只是重装 Agent 时直接重跑后台一键命令（会保留执行记录），不要先卸载。
 
@@ -212,7 +212,7 @@ curl -fsSL https://github.com/akastrmix/akastr-agent/releases/download/<版本>/
 | 安装提示 `another Agent node` / `has no identity` | 这台机器装着别的节点，或留有来源不明的执行状态；确认后用卸载命令清理再安装 |
 | `change_triggered` | HTTP provider 收到 `200`，或固定程序退出 `0`；只确认触发，主控继续等待公网 IP 事实 |
 | `change_trigger_unknown` | 换 IP 可能让响应、进程或 WSS 提前断开；Agent 不重发 provider，恢复后由常驻 IPv4 monitor 收敛 |
-| `http_status_not_200` / `exited_nonzero` | 服务商返回非 `200`，或固定程序非零退出；先修复 provider，Agent 不把它当成已触发。前者会附上服务商的回复，管理员在节点任务记录里可以看到 |
+| `http_status_not_200` / `exited_nonzero` | 服务商返回非 `200`，或固定程序非零退出；先修复 provider，Agent 不把它当成已触发。前者会附上服务商的回复，主人在节点任务记录里可以看到 |
 | IPQuality 脚本校验失败 | 停止安装；不要更改 checksum 或使用浮动在线脚本 |
 | `proxy_preflight_failed` / `proxy_postflight_failed` | 检查目标 SOCKS5 host、端口、凭据和代理稳定性，不要打印密码 |
 | `operation_busy` | Agent 收到命令时，同组的上一条命令仍在执行，这条命令未执行。主控正常不会这样派发，出现时查看该节点的命令记录 |
@@ -226,9 +226,9 @@ curl -fsSL https://github.com/akastrmix/akastr-agent/releases/download/<版本>/
 | 后台显示 `candidate_not_ready` / `candidate_runtime_invalid` | 新版本启动后未能在 45 秒内被主控接受，或本机依赖不满足；节点已自动回到旧版本，修复后发布新版本、保存新配置或重跑安装命令 |
 | 后台显示 `update_state_invalid` | 本地更新记录或文件写入异常；检查磁盘与权限后重跑后台一键命令 |
 | 后台显示“服务文件：需更新” | 新版本改了 systemd unit，自动更新不改它；在节点上重跑后台一键命令 |
-| 后台告警“版本未验证” | 面板里的 3x-ui 或 Xray 不是 [PROTOCOL.md](PROTOCOL.md#xui) 记载的版本（常见于在面板里切换了 Xray 版本）；改回记载的版本，或等维护者验证新版本并随 Agent 发布 |
+| 后台告警“版本未验证” | 面板里的 3x-ui 或 Xray 不是 [PROTOCOL.md](PROTOCOL.md#xui) 记载的版本（常见于在面板里切换了 Xray 版本）；改回记载的版本，或等主人验证新版本并随 Agent 发布 |
 
-## 9. 维护者发布版本
+## 9. 发布版本
 
 正式发布的命令、前置条件、CI 验真与重跑流程统一见 [Cloud Agent 发布指南](https://github.com/akastrmix/AkastrCloud/blob/main/docs/UPDATE_GUIDE.md#7-agent-发布)。节点在同协议或破坏性业务协议发布后都通过更新检查自动更新，不要求逐节点重装。若更新检查、下载目标或候选程序 CLI 本身不兼容，须另行批准迁移方案。不要绕过同步发布器手工打标签或修改 Cloud pin。
 
