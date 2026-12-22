@@ -24,7 +24,7 @@ Debian 12/13 amd64 节点的唯一推荐入口，是 AkastrCloud 后台生成的
 | `firewall` | 用 `inet akastr_firewall` 筛选本机入站并做端口转发，改表前后端到端探测并保留或回退 | 仅开启转发时按 `boot_id` 开 IPv4 转发 |
 | `metrics` | 每分钟只读 `/proc`、`/sys` 与网卡硬件统计上报机器状态与累计流量计数 | 无 |
 
-AkastrCloud 持有所有持久业务决策（Telegram 通知与权限、ChangeIP 计划与 45 分钟会话、IPQuality 每日配额与缓存，重装 Agent 不能绕过，见 [Cloud 换 IP 与检测](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/changeip.md)）。目标节点按“触发换 IP 后可能立即断网，实际地址只由持续公网 IPv4 观测收敛”的网络模型运行，见 [目标节点网络模型](docs/ARCHITECTURE.md#3-目标节点网络模型) 与 [WSS 协议](docs/PROTOCOL.md#ip-观察changeip-与-ipv4-核对)。ChangeIP 与同一目标的 IPQuality 逻辑互斥；每台 Runner 另有单并发资源限制。Agent 不提供 Telegram channel 播报、离线或资源告警、任意远程命令或浏览器 HTTP-flow ChangeIP。
+所有业务决策都在 AkastrCloud（通知与权限、换 IP 的安排与时限、检测结果何时复用，见 [Cloud 换 IP 与检测](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/changeip.md)），重装 Agent 不能绕过。换 IP 后节点可能立即断网，结果只看之后观察到的公网 IPv4，见 [目标节点网络模型](docs/ARCHITECTURE.md#3-目标节点网络模型)。Agent 不发通知、不做离线或资源告警、不执行任意远程命令，也不支持要用浏览器操作的换 IP。
 
 ## 代码结构与联动点
 
@@ -32,18 +32,13 @@ AkastrCloud 持有所有持久业务决策（Telegram 通知与权限、ChangeIP
 cmd/akastr-agent/       CLI 入口（run、prepare、install、uninstall、version）
 internal/app/           唯一模块清单、依赖校验与装配入口（modules.go）
 internal/modules/*      每个功能模块一个自包含目录
-internal/               共用底座（主要包，完整职责见架构说明第 4 节）：
-  protocol/ transport/ identity   协议编解码、Ed25519 认证与可重连 WSS
-  module/ operation/ desired/ lifecycle  五类模块接口、幂等 journal、目标状态与进程租约
-  xray/ panel/                    Xray 进程/访问日志/连接账本与 3x-ui 面板客户端
-  hostroute/ sockdiag/ netpolicy/ 默认路由网卡、netlink TCP 连接统计与公网 IP 判定
-  layout/ state/ install/ update/ A/B slot、原子 JSON 状态、安装与自更新
+internal/               共用底座，各包职责见 docs/ARCHITECTURE.md 第 4 节
 docs/                   安装手册、架构与协议契约
 scripts/                Go 验证、IPQuality 源校验、构建与安装模板
 ```
 
 **改代码必查联动点**：
-- **新增或修改模块/通信契约**：先改 [PROTOCOL.md](docs/PROTOCOL.md) → 在 `internal/modules/<name>/` 实现 `internal/module` 接口（`Commands`/`Desired`/`Reporter`/`Worker`/`Queries`；进程外留状态的须写明正常停止、原地换进程、崩溃、关模块 `Leftovers` 与卸载的清理或接受残留）→ 模块按自己的配置组装自己并导出所需宿主机命令与 Debian 包，`internal/app/modules.go` 只登记解析、收集宿主机依赖并连接跨模块依赖 → 按 Cloud `README.md`“改代码必查联动点”同步 Cloud 一侧。
+- **新增或修改模块/通信契约**：先改 [PROTOCOL.md](docs/PROTOCOL.md) → 在 `internal/modules/<name>/` 实现 `internal/module` 接口（五种形态与进程外状态的处理见[包职责](docs/ARCHITECTURE.md#4-包职责)）→ 模块按自己的配置组装自己并导出所需宿主机命令与 Debian 包，`internal/app/modules.go` 只登记解析、收集宿主机依赖并连接跨模块依赖 → 按 Cloud `README.md`“改代码必查联动点”同步 Cloud 一侧。
 - **修改跨版本升级契约**：`POST /internal/agents/maintenance` 与 CLI `version`/`prepare`/`run` 是旧版升新版的桥梁，改动须按 Cloud ADR 0024 先获批准并说明已装节点迁移方案。
 - **修改 IPQuality 固定脚本**：改 `internal/modules/ipqualityrunner/script/pin.go` 的 commit 与 SHA-256；源校验（`scripts/verify-ipquality-source.sh`）与 Debian 12/13 依赖检查由 CI 执行，开发机不必另跑。
 

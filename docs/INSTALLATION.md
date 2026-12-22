@@ -68,13 +68,11 @@ systemctl daemon-reload && systemctl restart x-ui
 
 ### IPQuality Runner
 
-Runner 模块没有设置项。可检测的就是开启了 SOCKS5 入口的节点；每次检测时主控把该节点的代理登录随任务发给 Runner，Runner 不保存任何代理密码，也不写入日志。
+Runner 模块没有设置项，也不需要代理密码：检测哪个节点、用什么登录由主控随每次任务下发。可检测的是开启了 SOCKS5 入口的节点。
 
 Runner 只开在没有客户的机器上，原因见 [架构说明](ARCHITECTURE.md#7-socks5-与-ipquality)。
 
-Runner 固定使用官方 [xykt/IPQuality](https://github.com/xykt/IPQuality)，具体 commit 与 SHA-256 见 [`pin.go`](../internal/modules/ipqualityrunner/script/pin.go)；脚本运行时下载并代入 shell 的 DNSBL 列表也改从同一 commit 读取，不跟随上游 main 分支。每台并发严格为 1，AkastrCloud 把检测分给空闲的 Runner，都忙时持久排队。除作为安装前置的 `curl` 外，安装器只在缺少 Runner 命令时安装 `bash`、`jq`、`bc`、`netcat-openbsd`、`dnsutils` 和 `iproute2`，并在改动本地 Agent 前确认 `/bin/bash`、`jq`、`curl`、`bc`、`nc`、`dig` 与 `ip` 均可执行。
-
-检测次数与缓存由 [Cloud 换 IP 与检测](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/changeip.md)管理；重装 Runner 不能绕过限制。
+检测使用固定版本的官方 [xykt/IPQuality](https://github.com/xykt/IPQuality)（版本见 [`pin.go`](../internal/modules/ipqualityrunner/script/pin.go)），不跟随上游更新；需要的命令（`jq`、`dig` 等）由安装命令补装。怎样排队、结果何时复用见 [Cloud 换 IP 与检测](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/changeip.md)。
 
 ## 3. 添加节点并执行一键命令
 
@@ -140,9 +138,7 @@ journalctl -u akastr-agent.service -n 100 --no-pager
 
 ## 6. 日常使用
 
-Agent 没有供操作者绕过主控的本地换 IP 或 IPQuality 命令。客户与主人从 AkastrCloud/Carpool 发起延迟立即更换、预设更换、自动定时更换和 IPQuality 查询。
-
-Agent 每次连上都通过 WSS 上报当前公网地址，之后地址变化时再次上报。缓存失效与客户通知由 AkastrCloud 处理（[Cloud 通知与两个 Bot](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/notifications.md)）。
+换 IP 与 IP 质量检测都从 AkastrCloud 发起，节点上没有绕过主控的本地命令。
 
 常用只读或服务操作：
 
@@ -156,38 +152,13 @@ systemctl restart akastr-agent.service
 
 不要启动第二个 `akastr-agent run`，不要手工重复注册，也不要修改 `identity.json`、operation state 或 IP observation state。
 
-## 7. 更新、状态与卸载
+## 7. 更新与卸载
 
-普通配置修改不需要重新运行安装命令。在 Cloud 的添加/编辑表单管理同一套完整参数，curl 原文、程序路径和 SOCKS5 登录会回填；Cloud 加密保存，主人读取时解密，密码可显示。节点上的自定义程序由操作者准备。新增 Agent 功能由主人发布新版本。两种变更都由主控保存为节点的目标版本与配置，再由 Agent 自动应用：
+修改节点配置和发布新版 Agent 都不需要重新运行安装命令：配置在 Cloud 的编辑表单里改，新版本由主人发布，节点随后自动应用。节点正在执行任务时等它结束再更新，离线节点恢复连接后自动同步。
 
-```mermaid
-flowchart TD
-    A{变更类型}
-    A -->|修改节点配置| B[后台保存配置，主控断开该节点]
-    A -->|新增 Agent 功能| C[发布新版，Cloud 后端重启]
-    B --> D[节点重连时立即检查更新]
-    C --> D
-    D -->|节点忙碌| E[保持当前版本，稍后重试]
-    E --> D
-    D -->|发现变化| F[准备新版本并自行验证]
-    F --> G[以新版本重启并连接主控]
-    G -->|45 秒内被接受| H[切换为当前部署，恢复业务]
-    G -->|失败| I[systemd 自动回到旧版本]
-```
-
-节点每 60 秒也会检查一次，离线节点恢复连接后自动同步；正在执行任务时等待空闲。同一版本/配置最多连续试两次；两次都失败时后台节点详情显示失败原因，节点保留旧版本，六小时后自动再试一次。修复后发布新版本或保存新配置会立即重新尝试，也可以在节点上重跑后台一键命令。协议与提交顺序见 [PROTOCOL.md](PROTOCOL.md#更新检查)。
-
-```bash
-journalctl -u akastr-agent.service -n 100 --no-pager
-```
+新版本没能连上主控时，节点自动回到旧版本；连续失败两次后暂停，后台节点详情显示原因，六小时后自动再试。修复后发布新版本、保存新配置，或在节点上重跑后台一键命令，都会立即重新尝试。流程与时限见 [PROTOCOL.md](PROTOCOL.md#更新检查)。
 
 Agent 不提供 `--update` 或本地回退 CLI。自动更新不重写 systemd unit，也不安装 Debian 依赖包；需要改变这些内容的版本，由主人在发布说明中写明已有节点的处理方式（通常是重跑后台一键命令）。节点上由操作者自行提供的 ChangeIP 程序仍由操作者维护。
-
-日常状态直接从 systemd 读取，不需要再次下载安装器或使用机器 token：
-
-```bash
-systemctl --no-pager --full status akastr-agent.service
-```
 
 永久卸载使用这台节点所在渠道批准版本的 installer 和显式销毁参数。后台删除节点后会显示这条命令，复制完整命令运行，不要自己拼写：测试版节点的命令指向测试版，换成通用地址会用正式版卸载，漏掉新版本才有的清理。形如：
 
@@ -210,13 +181,13 @@ curl -fsSL https://github.com/akastrmix/akastr-agent/releases/download/<版本>/
 | bootstrap authentication failed | 密文、token 或 UUID 不匹配；停止操作，不要尝试绕过认证 |
 | `prepare` 或安装报 ChangeIP program | 程序不存在、不是 regular file 或不可执行；先修复固定 provider |
 | 安装提示 `another Agent node` / `has no identity` | 这台机器装着别的节点，或留有来源不明的执行状态；确认后用卸载命令清理再安装 |
-| `change_triggered` | HTTP provider 收到 `200`，或固定程序退出 `0`；只确认触发，主控继续等待公网 IP 事实 |
-| `change_trigger_unknown` | 换 IP 可能让响应、进程或 WSS 提前断开；Agent 不重发 provider，恢复后由常驻 IPv4 monitor 收敛 |
+| `change_triggered` | 换 IP 已触发，不代表地址已变；结果等节点上报的公网 IP |
+| `change_trigger_unknown` | 触发后断网，没收到回应；Agent 不会重发，结果等节点恢复后上报的公网 IP |
 | `http_status_not_200` / `exited_nonzero` | 服务商返回非 `200`，或固定程序非零退出；先修复 provider，Agent 不把它当成已触发。前者会附上服务商的回复，主人在节点任务记录里可以看到 |
 | IPQuality 脚本校验失败 | 停止安装；不要更改 checksum 或使用浮动在线脚本 |
 | `proxy_preflight_failed` / `proxy_postflight_failed` | 检查目标 SOCKS5 host、端口、凭据和代理稳定性，不要打印密码 |
 | `operation_busy` | Agent 收到命令时，同组的上一条命令仍在执行，这条命令未执行。主控正常不会这样派发，出现时查看该节点的命令记录 |
-| enrollment 返回 `agent_node_busy` / HTTP 409 | 主控仍有 pending、offered、accepted command 或 active ChangeIP session；等待其终结后重新运行同一安装命令 |
+| enrollment 返回 `agent_node_busy` / HTTP 409 | 主控仍有这台节点未完成的命令或进行中的换 IP；等它结束后重新运行同一安装命令 |
 | enrollment 返回 `agent_release_required` | 安装命令引用的 binary 不是主控当前批准 release；回后台重新获取命令 |
 | enrollment 返回 `agent_configuration_stale` | 配置在本次注册期间又被修改；重新运行同一条后台一键命令以取得最新 revision |
 | service 启动超时 | WSS auth 或 hello 未完成；查看唯一主 service 日志，修复主控、网络或 identity 问题后重跑同一安装命令 |
@@ -230,6 +201,4 @@ curl -fsSL https://github.com/akastrmix/akastr-agent/releases/download/<版本>/
 
 ## 9. 发布版本
 
-正式发布的命令、前置条件、CI 验真与重跑流程统一见 [Cloud Agent 发布指南](https://github.com/akastrmix/AkastrCloud/blob/main/docs/UPDATE_GUIDE.md#7-agent-发布)。节点在同协议或破坏性业务协议发布后都通过更新检查自动更新，不要求逐节点重装。若更新检查、下载目标或候选程序 CLI 本身不兼容，须另行批准迁移方案。不要绕过同步发布器手工打标签或修改 Cloud pin。
-
-每个版本使用独立的 `releases/download/vX.Y.Z/...` 地址。只有同步流程中的 Cloud backend 激活成功，节点的更新检查才会收到 `update_available`；系统不跟随 GitHub `latest`。发布动作不会创建节点或触发 ChangeIP/IPQuality。
+发布只走 [Cloud Agent 发布指南](https://github.com/akastrmix/AkastrCloud/blob/main/docs/UPDATE_GUIDE.md#7-agent-发布)，不手工打标签，也不改 Cloud 里固定的版本。节点只认 Cloud 批准的版本，不跟随 GitHub `latest`；发布后自动更新，一般不需要逐台重装（例外见第 7 节）。
