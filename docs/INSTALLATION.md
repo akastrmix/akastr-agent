@@ -42,7 +42,7 @@ apt-get install --yes ca-certificates curl
 - 连接记录：需要同时开启 3x-ui，并按上文开启访问日志；没开时没有记录。上报内容见 [PROTOCOL.md](PROTOCOL.md#上报与回执)；
 - 路由接管：需要同时开启 3x-ui。开启前在 3x-ui 面板做一次数据库备份，并在 Cloud 节点详情的“路由”里核对最终规则表；首次开启会经面板重启一次 Xray，之后在面板里改路由和出站不会长久生效（DNS 等其余设置照常）。关闭后保留最后写入的配置，交还面板手动管理。规则见 [PROTOCOL.md](PROTOCOL.md#routing)；
 - 诊断：默认关闭；开启后仅在主控打开 AI 授权期间接受一次性只读 systemd 沙盒脚本，输出不落盘、不进日志，规则见 [PROTOCOL.md](PROTOCOL.md#诊断)；
-- 防火墙：筛选发往本机的入站，并为“经前置机”的入口做端口转发；规则在 Cloud 的“策略 → 防火墙”和节点详情的“防火墙”里管理，开启模块后默认是“关闭”模式，没有转发时不装任何规则。有转发时 Agent 在运行时打开 IPv4 转发开关（不写配置文件，重启后由 Agent 重新打开）；装了 Docker 的机器上 Docker 会把过路的包挡掉，做不了前置机。需要节点上的 `nft`（Debian 包 `nftables`，有的服务商镜像不带）：安装命令会补装；在已装好的节点上后来才开启时，若没有 `nft`，节点不接受新配置，后台显示“节点不接受当前配置”，在节点上重跑安装命令即可。机器上已有 fail2ban 等别的规则表时保留它们。规则见 [PROTOCOL.md](PROTOCOL.md#firewall)；
+- 防火墙：筛选发往本机的入站，并为“经前置组”的入口和自定义转发做端口转发；在 Cloud 节点详情的“防火墙”里管理，封禁名单与管理白名单在“策略 → 封禁名单”，开启模块后默认是“关闭”模式，没有转发时不装任何规则。有转发时 Agent 在运行时打开 IPv4 转发开关（不写配置文件，重启后由 Agent 重新打开）；装了 Docker 的机器上 Docker 会把过路的包挡掉，做不了前置机。需要节点上的 `nft`（Debian 包 `nftables`，有的服务商镜像不带）：安装命令会补装；在已装好的节点上后来才开启时，若没有 `nft`，节点不接受新配置，后台显示“节点不接受当前配置”，在节点上重跑安装命令即可。机器上已有 fail2ban 等别的规则表时保留它们。规则见 [PROTOCOL.md](PROTOCOL.md#firewall)；
 - 监控：新建节点时默认开启。每分钟上报 CPU、内存、硬盘、连接数和网卡流量计数，在 Cloud 节点详情的“监控”里查看，并可设置每月流量额度；只读系统数据，不需要安装别的软件。统计哪些网卡见 [PROTOCOL.md](PROTOCOL.md#上报与回执)，开启后在“监控”的基本信息里核对一次；
 - IPQuality Runner：见下文，可以开多台。
 
@@ -142,7 +142,7 @@ journalctl -u akastr-agent.service -n 100 --no-pager
 
 Agent 没有供操作者绕过主控的本地换 IP 或 IPQuality 命令。用户从 AkastrCloud/Carpool 发起延迟立即更换、预设更换、自动定时更换和 IPQuality 查询。
 
-Agent 每次连上都通过 WSS 上报当前公网地址，之后地址变化时再次上报。AkastrCloud 重置变化后的 IPQuality 缓存代际，并私聊所有仍满足订阅条件的用户；没有 Telegram channel 播报。
+Agent 每次连上都通过 WSS 上报当前公网地址，之后地址变化时再次上报。缓存失效与客户通知由 AkastrCloud 处理（[Cloud Carpool 契约](https://github.com/akastrmix/AkastrCloud/blob/main/docs/CARPOOL.md)）。
 
 常用只读或服务操作：
 
@@ -158,7 +158,7 @@ systemctl restart akastr-agent.service
 
 ## 7. 更新、状态与卸载
 
-普通配置修改不需要重新运行安装命令。在 Cloud 的添加/编辑表单管理同一套完整参数，curl 原文、脚本路径/参数和 SOCKS5 登录会回填；Cloud 加密保存，管理员读取时解密，密码可显示。节点上的自定义程序由操作者准备。新增 Agent 功能由维护者发布新版本。两种变更都由主控保存为节点的目标版本与配置，再由 Agent 自动应用：
+普通配置修改不需要重新运行安装命令。在 Cloud 的添加/编辑表单管理同一套完整参数，curl 原文、程序路径和 SOCKS5 登录会回填；Cloud 加密保存，管理员读取时解密，密码可显示。节点上的自定义程序由操作者准备。新增 Agent 功能由维护者发布新版本。两种变更都由主控保存为节点的目标版本与配置，再由 Agent 自动应用：
 
 ```mermaid
 flowchart TD
