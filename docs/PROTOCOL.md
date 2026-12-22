@@ -350,7 +350,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 
 ## 自然 IP 变化
 
-不由换 IP 造成的变化只上报事实，通知谁、IPQuality 缓存何时失效由 Cloud 决定（Cloud `docs/CARPOOL.md`）。IPv6 变化始终是自然变化，不影响 IPQuality。
+不由换 IP 造成的变化只上报事实，通知谁、IPQuality 缓存何时失效由 Cloud 决定（Cloud `docs/features/changeip.md`、`notifications.md`）。IPv6 变化始终是自然变化，不影响 IPQuality。
 
 ## 安全边界
 

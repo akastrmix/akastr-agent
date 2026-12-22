@@ -74,7 +74,7 @@ Runner 只开在没有客户的机器上，原因见 [架构说明](ARCHITECTURE
 
 Runner 固定使用官方 [xykt/IPQuality](https://github.com/xykt/IPQuality)，具体 commit 与 SHA-256 见 [`pin.go`](../internal/modules/ipqualityrunner/script/pin.go)；脚本运行时下载并代入 shell 的 DNSBL 列表也改从同一 commit 读取，不跟随上游 main 分支。每台并发严格为 1，AkastrCloud 把检测分给空闲的 Runner，都忙时持久排队。除作为安装前置的 `curl` 外，安装器只在缺少 Runner 命令时安装 `bash`、`jq`、`bc`、`netcat-openbsd`、`dnsutils` 和 `iproute2`，并在改动本地 Agent 前确认 `/bin/bash`、`jq`、`curl`、`bc`、`nc`、`dig` 与 `ip` 均可执行。
 
-检测次数与缓存由 [Cloud Carpool 契约](https://github.com/akastrmix/AkastrCloud/blob/main/docs/CARPOOL.md#5-changeip-与-ipquality)管理；重装 Runner 不能绕过限制。
+检测次数与缓存由 [Cloud 换 IP 与检测](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/changeip.md)管理；重装 Runner 不能绕过限制。
 
 ## 3. 添加节点并执行一键命令
 
@@ -90,7 +90,7 @@ curl -fsSL 'https://origin.akastrmix.com/agent/install.sh?agent_id=节点UUID' |
 
 安装码只是 `节点UUID.机器token` 的组合，不是新增凭据或短码兑换服务；脚本拆开后通过环境变量交给 Agent 程序，使用 HTTPS bootstrap `https://origin.akastrmix.com/internal/agents/bootstrap`。机器 token 是长期安装凭据，可能进入 shell history 和安装脚本参数，但不会写入节点磁盘，也不会用于 WSS 日常认证。命令不包含 ChangeIP Bearer、SOCKS5 密码或其他 provider secret。
 
-需要修改配置时点击“修改配置”。后台回填完整配置，包括 ChangeIP curl 原文与 SOCKS5 登录，密码可按需显示；在同一表单修改后保存。内容没有变化时不会更新版本或断开连接；真实修改会保留节点 ID、机器 token 与 identity，递增 configuration revision，并在新配置应用完成前暂停业务派发。保存时会核对你打开表单时的配置版本；若另一页面已修改，保留当前草稿并提示读取最新配置后重新确认。具体编辑契约见 [Cloud API](https://github.com/akastrmix/AkastrCloud/blob/main/docs/API.md#agent-控制通道)。在线 Agent 会立即取回新配置自动应用；离线 Agent 在恢复连接后自动同步，不需要重新执行安装命令。只有人工修复或重装才再次获取同一条一键命令。安装器拒绝覆盖另一个节点的机器，也拒绝接手没有 identity 的执行状态；同节点重装会生成新密钥，但保留执行日志与 IP 状态，残缺状态通过重跑同一命令 fix-forward 收敛。怀疑命令泄露时点击“轮换密钥”，原命令立即失效。
+需要修改配置时点击“修改配置”。后台回填完整配置，包括 ChangeIP curl 原文与 SOCKS5 登录，密码可按需显示；在同一表单修改后保存。内容没有变化时不会更新版本或断开连接；真实修改会保留节点 ID、机器 token 与 identity，递增 configuration revision，并在新配置应用完成前暂停业务派发。保存时会核对你打开表单时的配置版本；若另一页面已修改，保留当前草稿并提示读取最新配置后重新确认。具体编辑契约见 [Cloud 与 Agent 的分工](https://github.com/akastrmix/AkastrCloud/blob/main/docs/AGENT_INTEGRATION.md)。在线 Agent 会立即取回新配置自动应用；离线 Agent 在恢复连接后自动同步，不需要重新执行安装命令。只有人工修复或重装才再次获取同一条一键命令。安装器拒绝覆盖另一个节点的机器，也拒绝接手没有 identity 的执行状态；同节点重装会生成新密钥，但保留执行日志与 IP 状态，残缺状态通过重跑同一命令 fix-forward 收敛。怀疑命令泄露时点击“轮换密钥”，原命令立即失效。
 
 安装过程完全非交互，自动校验程序与脚本、取得密封配置并注册节点。它只管理唯一的 `akastr-agent.service`，完成后仍须按第 5 节验收业务连接。内部安装与更新流程见[架构说明](ARCHITECTURE.md#8-安装与自动更新)。
 
@@ -142,7 +142,7 @@ journalctl -u akastr-agent.service -n 100 --no-pager
 
 Agent 没有供操作者绕过主控的本地换 IP 或 IPQuality 命令。用户从 AkastrCloud/Carpool 发起延迟立即更换、预设更换、自动定时更换和 IPQuality 查询。
 
-Agent 每次连上都通过 WSS 上报当前公网地址，之后地址变化时再次上报。缓存失效与客户通知由 AkastrCloud 处理（[Cloud Carpool 契约](https://github.com/akastrmix/AkastrCloud/blob/main/docs/CARPOOL.md)）。
+Agent 每次连上都通过 WSS 上报当前公网地址，之后地址变化时再次上报。缓存失效与客户通知由 AkastrCloud 处理（[Cloud 通知与两个 Bot](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/notifications.md)）。
 
 常用只读或服务操作：
 

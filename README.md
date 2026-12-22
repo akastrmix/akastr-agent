@@ -24,7 +24,7 @@ Debian 12/13 amd64 节点的唯一推荐入口，是 AkastrCloud 后台生成的
 | `firewall` | 用 `inet akastr_firewall` 筛选本机入站并做端口转发，改表前后端到端探测并保留或回退 | 仅开启转发时按 `boot_id` 开 IPv4 转发 |
 | `metrics` | 每分钟只读 `/proc`、`/sys` 与网卡硬件统计上报机器状态与累计流量计数 | 无 |
 
-AkastrCloud 持有所有持久业务决策（Telegram 通知与权限、ChangeIP 计划与 45 分钟会话、IPQuality 每日配额与缓存，重装 Agent 不能绕过，见 [Cloud Carpool 契约](https://github.com/akastrmix/AkastrCloud/blob/main/docs/CARPOOL.md#5-changeip-与-ipquality)）。目标节点按“触发换 IP 后可能立即断网，实际地址只由持续公网 IPv4 观测收敛”的网络模型运行，见 [目标节点网络模型](docs/ARCHITECTURE.md#3-目标节点网络模型) 与 [WSS 协议](docs/PROTOCOL.md#ip-观察changeip-与-ipv4-核对)。ChangeIP 与同一目标的 IPQuality 逻辑互斥；每台 Runner 另有单并发资源限制。Agent 不提供 Telegram channel 播报、离线或资源告警、任意远程命令或浏览器 HTTP-flow ChangeIP。
+AkastrCloud 持有所有持久业务决策（Telegram 通知与权限、ChangeIP 计划与 45 分钟会话、IPQuality 每日配额与缓存，重装 Agent 不能绕过，见 [Cloud 换 IP 与检测](https://github.com/akastrmix/AkastrCloud/blob/main/docs/features/changeip.md)）。目标节点按“触发换 IP 后可能立即断网，实际地址只由持续公网 IPv4 观测收敛”的网络模型运行，见 [目标节点网络模型](docs/ARCHITECTURE.md#3-目标节点网络模型) 与 [WSS 协议](docs/PROTOCOL.md#ip-观察changeip-与-ipv4-核对)。ChangeIP 与同一目标的 IPQuality 逻辑互斥；每台 Runner 另有单并发资源限制。Agent 不提供 Telegram channel 播报、离线或资源告警、任意远程命令或浏览器 HTTP-flow ChangeIP。
 
 ## 代码结构与联动点
 
