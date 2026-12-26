@@ -16,7 +16,7 @@ Debian 12/13 amd64 节点的唯一推荐入口，是 AkastrCloud 后台生成的
 | `changeip` | 调用 HTTP `POST`（仅 `200` 为明确触发）或固定无参本机程序触发换 IP | 需要 `ip_watch` |
 | `socks5` | 公布已有 SOCKS5 代理端口与登录供主控派发 IPQuality（使用观测到的公网 IPv4） | Agent 不运行代理 |
 | `ipquality_runner` | 执行固定 commit 与 SHA-256 的官方 IPQuality 脚本（单并发，凭据随任务下发不落盘） | 见 [IPQuality Runner](docs/INSTALLATION.md#ipquality-runner) |
-| `xui` | 按目标管理本机 3x-ui 的 `ak-` 受管客户端，每分钟上报入站、流量、直传状态与 TCP 连接数；面板配置变化时上报一份含私钥的备份 | 3x-ui 与 Xray 版本固定，见 [PROTOCOL.md](docs/PROTOCOL.md#xui) |
+| `xui` | 按目标管理本机 3x-ui 的 `ak-` 受管客户端，每分钟上报入站、流量、直传状态与 TCP 连接数，每 10 分钟上报一份含私钥的面板备份 | 3x-ui 与 Xray 版本固定，见 [PROTOCOL.md](docs/PROTOCOL.md#xui) |
 | `rate_limit` | 按连接账本在默认路由网卡 `clsact egress` 用 `flower` + `police` 限制下载速率 | 需要 `xui` 与 Xray 访问日志 |
 | `connection_records` | 把受管客户端访问日志与连接关闭时的内核字节/请求数分批上报供审计 | 需要 `xui` 与 Xray 访问日志 |
 | `routing` | 接管 3x-ui 的 Xray 模板路由与出站、热更新运行中的 Xray 并每 5 分钟测试受管出站 | 需要 `xui` |

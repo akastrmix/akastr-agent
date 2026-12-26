@@ -30,12 +30,13 @@ type Reduce func(template map[string]json.RawMessage) (map[string]json.RawMessag
 // private keys and the operator's own clients included, spelled so the panel's
 // import takes each one back, and its Xray template. What Cloud holds anyway
 // stays out: the owned clients and what reduce takes from the template; a nil
-// reduce keeps all of it. It changes when someone changes the panel, or when the
-// panel disables or renews an inbound or client at its limit, and not with
-// traffic, so Cloud can tell a new version by comparing.
+// reduce keeps all of it. It changes when someone changes the panel, or when
+// the panel disables or renews an inbound or client at its limit, and not with
+// traffic, so Cloud can tell a new version by comparing. It is sent even when
+// unchanged: a Cloud restored from an older database gets the current one back.
 func NewBackup(client *panel.Client, reduce Reduce) *module.Latest {
 	b := &backups{client: client, reduce: reduce}
-	return module.NewLatestOnChange(KindBackup, backupInterval, b.sample)
+	return module.NewLatest(KindBackup, backupInterval, b.sample)
 }
 
 type backups struct {
@@ -109,6 +110,9 @@ func keepForImport(inbound map[string]json.RawMessage) {
 // operatorSettings is an inbound's settings without the owned clients and
 // without the times the panel notes on every client. A client list stays a
 // list when it is empty: the panel turns an empty one into null at times.
+// Settings or a client list that cannot be parsed are kept as they are, owned
+// clients included: Cloud holds those anyway, while failing here would leave
+// the node without any backup of its private keys.
 func operatorSettings(text string) string {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal([]byte(text), &fields) != nil {
