@@ -35,10 +35,10 @@ WSS 的超时、心跳与退避只管理连接：断线重连不取消正在执�
 
 **共用底座**（不认识任何具体模块，`internal/app` 除外）：
 
-- `internal/app`：解析启用的模块并组成运行时。`modules.go` 是唯一列出全部模块、连接跨模块依赖和登记残留清理的地方。
+- `internal/app`：解析启用的模块并组成运行时。`modules.go` 是唯一列出全部模块、连接跨模块依赖和登记残留清理的地方：模块要用到另一个模块的东西时由它传入，例如 `routing` 给出模板里哪些部分由它写入，`xui` 的面板备份据此去掉。
 - `internal/daemon`：组织 WSS、更新循环、候选版本激活与退出；CLI 只负责参数和进程信号。
 - `internal/config`：读取节点配置的外层，各模块的配置段由模块自己校验。
-- `internal/module`：模块接入的五种形态——不可重复的一次性任务（`Commands`）、可反复应用的目标状态（`Desired`）、主动上报的事实（`Reporter`）、跟随本机变化的常驻工作（`Worker`）、一问一答且不保存的查询（`Queries`）；另有共用的 `Latest`（只报最新一份）和 `Cleanup`（清理上一个进程的残留）。
+- `internal/module`：模块接入的五种形态——不可重复的一次性任务（`Commands`）、可反复应用的目标状态（`Desired`）、主动上报的事实（`Reporter`）、跟随本机变化的常驻工作（`Worker`）、一问一答且不保存的查询（`Queries`）；另有共用的 `Latest`（只报最新一份，可选只在内容变化时报）和 `Cleanup`（清理上一个进程的残留）。
 - `internal/operation`：一次性任务的执行、重放、重启恢复和操作日志（第 5 节）。
 - `internal/desired`：保存各模块的目标（只在内存），决定何时应用并回报状态。
 - `internal/lifecycle`：命令执行与自动更新共用的进程级 lease，两者不同时进行。

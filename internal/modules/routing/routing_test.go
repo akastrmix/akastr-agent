@@ -420,8 +420,21 @@ func TestTakeoverRewritesOnlyTheManagedParts(t *testing.T) {
 	before := map[string]json.RawMessage{}
 	_ = json.Unmarshal([]byte(panelTemplate), &before)
 	for _, key := range []string{"log", "dns", "inbounds"} {
-		if string(canonical(saved[key])) != string(canonical(before[key])) {
+		if string(panel.Canonical(saved[key])) != string(panel.Canonical(before[key])) {
 			t.Errorf("template %s changed: %s", key, saved[key])
+		}
+	}
+	// WithoutManaged leaves what is the operator's, and nothing the module
+	// writes: a backup of the panel would lose the one, and be a new one with
+	// every target for the other.
+	const operators = `{"api":{"services":["HandlerService","LoggerService","StatsService"],"tag":"api"},"dns":{"servers":["1.1.1.1"]},` +
+		`"inbounds":[{"listen":"127.0.0.1","port":62789,"protocol":"tunnel","tag":"api"}],` +
+		`"log":{"access":"./access.log","loglevel":"warning"},"routing":{"domainStrategy":"IPIfNonMatch"}}`
+	for name, template := range map[string]map[string]json.RawMessage{"before": before, "after": saved} {
+		rest, err := WithoutManaged(template)
+		raw, _ := json.Marshal(rest)
+		if err != nil || string(panel.Canonical(raw)) != operators {
+			t.Errorf("the operator's part %s the takeover (%v): %s", name, err, raw)
 		}
 	}
 	if n.testURL != "https://probe.test/204" {
@@ -442,7 +455,7 @@ func TestTakeoverRewritesOnlyTheManagedParts(t *testing.T) {
 	}
 	// The panel's own direct (UseIPv4 here) gives way to the Agent's.
 	if !slices.Equal(tags, []string{"direct", "blocked", "ak-o-11111111-aaaaaaaa"}) ||
-		string(canonical(outbounds[0])) != string(canonical(directOutbound)) {
+		string(panel.Canonical(outbounds[0])) != string(panel.Canonical(directOutbound)) {
 		t.Errorf("template outbounds: %s", saved["outbounds"])
 	}
 	var routing map[string]json.RawMessage
@@ -588,7 +601,7 @@ func TestOddRuleTablesRestartXrayOnce(t *testing.T) {
 			n.mu.Lock()
 			defer n.mu.Unlock()
 			for i, raw := range routing.Rules {
-				if string(canonical(n.table[i])) != string(canonical(raw)) {
+				if string(panel.Canonical(n.table[i])) != string(panel.Canonical(raw)) {
 					t.Fatalf("running rule %s, saved %s", n.table[i], raw)
 				}
 			}

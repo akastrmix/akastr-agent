@@ -175,6 +175,19 @@ func (c *Client) Inbounds(ctx context.Context) ([]Inbound, error) {
 	return all, err
 }
 
+// InboundFields lists the panel's inbounds by ID with every field the panel
+// has, spelled as its own import takes them.
+func (c *Client) InboundFields(ctx context.Context) ([]map[string]json.RawMessage, error) {
+	var all []map[string]json.RawMessage
+	err := c.call(ctx, "panel/api/inbounds/list", nil, &all)
+	id := func(i int) (n int) {
+		_ = json.Unmarshal(all[i]["id"], &n)
+		return n
+	}
+	sort.Slice(all, func(i, j int) bool { return id(i) < id(j) })
+	return all, err
+}
+
 // clientBody is the payload the panel's client endpoints take: the inbound and
 // a settings document holding just that client.
 func clientBody(inboundID int, client map[string]any) map[string]any {
@@ -248,4 +261,17 @@ func (c *Client) TestOutbound(ctx context.Context, outbound, all json.RawMessage
 	var result OutboundTest
 	err := c.callWithin(ctx, testTimeout, "panel/xray/testOutbound", url.Values{"outbound": {string(outbound)}, "allOutbounds": {string(all)}}, &result)
 	return result, err
+}
+
+// Canonical spells JSON one way: Go writes object keys in order. Numbers keep
+// their digits, and text that is not JSON stays as it is.
+func Canonical(raw []byte) []byte {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return raw
+	}
+	out, _ := json.Marshal(value)
+	return out
 }

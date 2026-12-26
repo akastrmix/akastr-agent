@@ -20,7 +20,7 @@ AkastrCloud 提供 HTTPS enrollment endpoint 和仅供 Agent 主动连接的 WSS
 | `changeip` | `provider=http_bearer` 加 `url`、`bearer_token`、可选 `source_command`；或 `provider=command` 加 `program`（不带参数运行） | 执行 `changeip.execute`；需要 `ip_watch` |
 | `socks5` | `port`、`username`、`password`（该代理的登录） | 只给 Cloud 用的配置段：Cloud 派发 IPQuality 时取出登录；Agent 不读取、不运行代理 |
 | `ipquality_runner` | 无字段（`{}`） | 执行 `ipquality.execute` |
-| `xui` | `panel_url`、`username`、`password` | 按目标状态管理本机 3x-ui 的受管客户端，上报 `xui.snapshot` |
+| `xui` | `panel_url`、`username`、`password` | 按目标状态管理本机 3x-ui 的受管客户端，上报 `xui.snapshot` 与 `xui.backup` |
 | `rate_limit` | 无字段（`{}`） | 按目标状态限制受管用户的下载；需要 `xui` |
 | `connection_records` | 无字段（`{}`） | 上报 `connection_records.batch`；需要 `xui` |
 | `routing` | 无字段（`{}`） | 按目标状态写入本机 Xray 的路由规则与出站；需要 `xui` |
@@ -265,13 +265,14 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 
 ## 上报与回执
 
-节点主动告知的事实统一用 `report` 消息，body 必须且只能包含 `report_id`（UUID）、`kind` 与 `data`；Cloud 持久接纳后回 `report.ack`，body 只包含相同 `report_id`。Agent 在收到回执前重发同一上报；重复或过期回执是无副作用的确认。Cloud 对格式正确但无法使用的上报（节点已停用、IPv6 未开启、`changeip.unchanged` 指向主控没有的 command 等）记录日志并照常回执，不断开连接；只有数据库故障等暂时性失败才结束连接，由 Agent 重连重试。新增的上报能力只增加一种 `kind`。当前 kind：
+节点主动告知的事实统一用 `report` 消息，body 必须且只能包含 `report_id`（UUID）、`kind` 与 `data`；Cloud 持久接纳后回 `report.ack`，body 只包含相同 `report_id`。Agent 在收到回执前重发同一上报；重复或过期回执是无副作用的确认。Cloud 对格式正确但无法使用的上报（节点已停用、IPv6 未开启、`changeip.unchanged` 指向主控没有的 command 等）记录日志并照常回执，不断开连接；只有数据库故障等暂时性失败才结束连接，由 Agent 重连重试。新增的上报能力只增加一种 `kind`。Cloud 收到不认识的 kind 会断开连接，节点重连后再发、再被断开，一直连不上：所以先发布认识它的 Cloud，再发布发送它的 Agent（测试版也算），此后 Cloud 不能退回不认识它的版本。当前 kind：
 
 | kind | data |
 |---|---|
 | `ip.address` | `family`（`ipv4`/`ipv6`）、`address`、`observed_at`、`command_id`（UUID 或 null） |
 | `changeip.unchanged` | `command_id`、`address`、`observed_at` |
 | `xui.snapshot` | `inbounds`、`traffic`、`splice`、`connections`，见下 |
+| `xui.backup` | `inbounds`、`template`，见下；**含服务端私钥** |
 | `connection_records.batch` | `records`、可选 `gaps`，见下 |
 | `routing.outbound_health` | `outbounds`，见下 |
 | `firewall.status` | `mode`、`ssh_ports`、`panel_port`、`listening`、`conntrack`、`hits`、`domains`、`foreign_tables`，见下 |
@@ -285,7 +286,24 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 - `splice`：`off` 表示 Xray 不走内核直传，Vision 下载随传随计；`on` 表示走直传，Vision 连接的字节要到连接结束才一次计入；`null` 表示读不到 3x-ui 所运行的 Xray 进程。按 Xray 启动时的环境变量判断，与 Xray 的读法一致：`xray.buf.splice` 或 `XRAY_BUF_SPLICE` 设为 `auto`、`enable` 以外的值（包括空值）即关闭。只读出这一项，其他环境变量不读出也不上报。关闭方法见 [INSTALLATION.md](INSTALLATION.md)。
 - `connections`：`error_code` 与 `clients`。`clients` 每项为 `email` 与 `connections`（下文连接账本当前绑定到它的 TCP 连接数，不含 UDP），只列有连接的受管客户端；`error_code` 为 null 时，没列出的即没有连接。`xui_log_unavailable` 表示读不到访问日志，新连接认不出、已认出的照常计；`xui_connections_unavailable` 表示读不到内核连接信息。非 null 时连接数可能偏少。
 
-秘密集中的部分按白名单复制，3x-ui 以后新增的字段也不会带出：settings 只保留 VLESS 的 `encryption`，Shadowsocks 的 `method`、`password`、`network`，Hysteria 的 `version`；stream_settings 的 `tlsSettings` 只保留 `serverName`、`alpn` 和 `settings` 中的 `fingerprint`、`allowInsecure`、`echConfigList`，`realitySettings` 只保留 `serverNames`、`shortIds` 和 `settings` 中的 `publicKey`、`fingerprint`、`serverName`、`spiderX`、`mldsa65Verify`；其余传输字段只保留 `externalProxy`、`finalmask`（客户端也须使用的混淆设置）和 `tcpSettings.header.type`，其他（例如服务端的 `hysteriaSettings.auth`）都不上报。其他协议的 settings 为空对象，stream_settings 只有 `network` 与 `security`。其他用户的凭据、服务端私钥与密码、ECH 服务端密钥、Reality 种子与证书不离开节点。
+秘密集中的部分按白名单复制，3x-ui 以后新增的字段也不会带出：settings 只保留 VLESS 的 `encryption`，Shadowsocks 的 `method`、`password`、`network`，Hysteria 的 `version`；stream_settings 的 `tlsSettings` 只保留 `serverName`、`alpn` 和 `settings` 中的 `fingerprint`、`allowInsecure`、`echConfigList`，`realitySettings` 只保留 `serverNames`、`shortIds` 和 `settings` 中的 `publicKey`、`fingerprint`、`serverName`、`spiderX`、`mldsa65Verify`；其余传输字段只保留 `externalProxy`、`finalmask`（客户端也须使用的混淆设置）和 `tcpSettings.header.type`，其他（例如服务端的 `hysteriaSettings.auth`）都不上报。其他协议的 settings 为空对象，stream_settings 只有 `network` 与 `security`。其他用户的凭据、服务端私钥与密码、ECH 服务端密钥、Reality 种子与证书不进入快照，只在 `xui.backup` 里离开节点。
+
+`xui.backup`（面板备份，开了 `xui` 模块的节点都发，没有单独开关）是面板里只有节点才有的那部分配置，含私钥，供硬盘损坏后重建：入站私钥一旦丢失，所有客户都要重新导入。Agent 只发送，不恢复、不创建入站；恢复由主人手动做：重装 3x-ui，把 `inbounds` 的每一项原样粘贴到面板的“导入入站”。
+
+- **何时发**：Agent 启动后、每 10 分钟和每次连接 ready 时读一次面板，内容与 Cloud 上次回执的那份不同才发，未回执前原样重发，内容变了就换成新的一份。上次回执的内容只在内存，所以每次进程启动后会再发一次。面板没有入站时不发：刚重装的空面板没有值得保存的东西。入站或模板任何一样读不到、或整份超过 900 KiB 时也不发，日志只记错误码（面板请求类，或 `xui_backup_too_large`），不记内容。
+- **data** 必须且只能包含：
+  - `inbounds`：按面板入站 ID 升序的非空数组。每项是面板 `inbounds/list` 给出的整个入站对象，字段名与类型不变，可直接交给 3x-ui 2.9.4 的 `POST panel/api/inbounds/import`（表单字段 `data`）；其中 `settings`、`streamSettings`、`sniffing` 是装着 JSON 的字符串，没设置时可为空串。去掉的只有下一条列出的部分，3x-ui 以后新增的字段会一并带上。`tag` 保留，供核对模板里按标签写的规则；导入时面板按监听地址与端口重新生成。
+  - `template`：面板的 Xray 模板（JSON object）。开了 `routing` 模块时，去掉该模块写入的部分：`outbounds`、`routing.rules`（连同面板自己的 api 规则，3x-ui 保存模板时会自动补上）、`routing.balancers`，以及 `api.services` 里的 `RoutingService`；没开时是整个模板，包括出站及其密钥。
+- **不含**：
+  - `ak-` 开头的客户端（客户与前置账号，Cloud 本来就有，重装后按目标状态重新创建）。去掉后没有客户端的入站，`clients` 为空数组，仍可导入。
+  - 会自己变化的内容：入站的 `id`、`up`、`down`、`allTime`、`lastTrafficResetTime`、`clientStats`，以及每个客户端的 `created_at`、`updated_at`。
+  - 证书文件：设置里写的是路径时只有路径，直接贴在设置里的证书与私钥会带上。
+- **同样的面板内容得到逐字节相同的 `data`**：对象的键按字典序，没有多余空白，三个 JSON 字符串内部同样处理；数字保持面板写的样子，不经过浮点。所以 Cloud 比较摘要就能判断有没有变化。面板按到期或流量上限自动停用入站或主人手建的客户端、给手建客户端自动续期时，`enable` 或 `expiryTime` 会变，也算一次变化。
+- **Cloud 的处理**：
+  - 整份加密后才落库，明文不进日志、错误信息、审计或其他上报，只给主人看。
+  - 内容与该节点最近一份相同时不存新的一份，照常回执。
+  - 保留较早的几份，不能只留最新：主人误删入站，或重装后刚导回一部分入站，都会产生新的一份。
+  - 只核对外层的 `inbounds` 与 `template`，不校验入站和模板里面的字段（3x-ui 会增加）；三个 JSON 字符串须原样保存。
 
 `connection_records.batch` 把访问日志里受管客户端的每一行（一次请求）作为一条记录上报，供 Cloud 留作审计。`records` 最多 1000 条。`gaps` 列出已知记录不全的时段，没有时省略，最多 100 项；每项必须包含 `started_at`、`ended_at`（格式同下文 `at`）与 `reason`，可选 `lost`（丢掉的条数，大于 0）：
 
@@ -357,7 +375,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 - 协议固定为 `2026-11-01.v12`，不自动降级，也不接受协议之外的字段。
 - bootstrap/enrollment 使用机器 token，WSS 与更新检查只使用本地 Ed25519 private key；机器 token 不进入 WSS query、frame、更新请求或服务端日志。
 - 后台安装命令可以包含长期机器 token，但不得包含 SOCKS5 password 或 ChangeIP bearer；token 不得写入 URL。
-- 上报和普通日志不得含密码、原始链接或脚本输出。受管客户端凭据只出现在 Cloud 下发的 `state.put` 中，Agent 不写入磁盘或日志。
+- 上报和普通日志不得含密码、私钥、原始链接或脚本输出；例外是 `xui.backup` 上报，它就是用来保存服务端私钥的，Cloud 须加密保存、不写日志。受管客户端凭据只出现在 Cloud 下发的 `state.put` 中，Agent 不写入磁盘或日志。
 - 公网 IPv4 字段拒绝 private、loopback、link-local、CGNAT、文档/基准测试、组播和保留网段。
 - Agent 不实现任意命令、远程 shell 或 HTTP 控制端点；唯一例外是默认关闭的 `diagnostics` 模块，它只在[诊断](#诊断)所述的只读沙盒里运行脚本。
 - 修改认证、消息字段、持久 payload 或发布边界时，仍须按 Cloud ADR 0024 在实施前批准；共享契约变化核对双方实现，仅修改实际受影响的一侧或双方。跨仓库验证范围见 Cloud `docs/AGENT_INTEGRATION.md`。

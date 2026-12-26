@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
+
+	"github.com/akastrmix/akastr-agent/internal/panel"
 )
 
-// The module owns three parts of the template: outbounds, the routing rules
-// and the api service list. The panel's own api rule stays first, the routing
+// managedKeys are the template's sections the module writes in; WithoutManaged
+// says which parts of them. The panel's own api rule stays first, the routing
 // domain strategy stays as the operator set it, and balancers go: nothing
 // Cloud writes uses them.
 var managedKeys = []string{"outbounds", "routing", "api"}
@@ -22,11 +25,53 @@ var (
 	defaultAPIRule = json.RawMessage(`{"type":"field","inboundTag":["api"],"outboundTag":"api"}`)
 )
 
+// WithoutManaged is an Xray template without what the module writes in it: the
+// outbounds, the routing rules and balancers, and RoutingService among the api
+// services. The module writes its target onto the result, so this is the one
+// definition of what Cloud holds of a template while the module is on.
+func WithoutManaged(template map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	rest := maps.Clone(template)
+	delete(rest, "outbounds")
+
+	routing, err := section(template, "routing")
+	if err != nil {
+		return nil, err
+	}
+	delete(routing, "rules")
+	delete(routing, "balancers")
+	rest["routing"], _ = json.Marshal(routing)
+
+	api, err := section(template, "api")
+	if err != nil {
+		return nil, err
+	}
+	services := []string{}
+	if raw, found := api["services"]; found && json.Unmarshal(raw, &services) != nil {
+		return nil, errors.New("template api services are not a list")
+	}
+	services = slices.DeleteFunc(services, func(service string) bool { return service == routingService })
+	api["services"], _ = json.Marshal(services)
+	rest["api"], _ = json.Marshal(api)
+	return rest, nil
+}
+
+// section reads an optional object of the template; one left out is empty.
+func section(template map[string]json.RawMessage, key string) (map[string]json.RawMessage, error) {
+	fields := map[string]json.RawMessage{}
+	if raw := template[key]; len(raw) != 0 && json.Unmarshal(raw, &fields) != nil {
+		return nil, errors.New("template section is not an object")
+	}
+	if fields == nil { // the section is null
+		fields = map[string]json.RawMessage{}
+	}
+	return fields, nil
+}
+
 // managedTemplate is the template with the target in its managed parts.
 func managedTemplate(template map[string]json.RawMessage, t Target, rules []json.RawMessage) (map[string]json.RawMessage, error) {
-	next := make(map[string]json.RawMessage, len(template)+len(managedKeys))
-	for key, value := range template {
-		next[key] = value
+	next, err := WithoutManaged(template)
+	if err != nil {
+		return nil, err
 	}
 
 	// The default outbound goes first: Xray sends what no rule matches to its first outbound.
@@ -44,50 +89,29 @@ func managedTemplate(template map[string]json.RawMessage, t Target, rules []json
 	}
 	next["outbounds"], _ = json.Marshal(outbounds)
 
-	var routing map[string]json.RawMessage
-	if err := decodeObject(template["routing"], &routing); err != nil {
-		return nil, err
+	var before struct {
+		Rules []json.RawMessage `json:"rules"`
 	}
-	var current []json.RawMessage
-	if raw, found := routing["rules"]; found && json.Unmarshal(raw, &current) != nil {
+	if raw := template["routing"]; len(raw) != 0 && json.Unmarshal(raw, &before) != nil {
 		return nil, errors.New("template rules are not a list")
 	}
 	api := defaultAPIRule
-	for _, rule := range current {
+	for _, rule := range before.Rules {
 		if isAPIRule(rule) {
 			api = rule
 			break
 		}
 	}
-	routing["rules"], _ = json.Marshal(append([]json.RawMessage{api}, rules...))
-	delete(routing, "balancers")
-	next["routing"], _ = json.Marshal(routing)
-
-	var apiSection map[string]json.RawMessage
-	if err := decodeObject(template["api"], &apiSection); err != nil {
-		return nil, err
-	}
+	var routing, apiSection map[string]json.RawMessage
 	var services []string
-	if raw, found := apiSection["services"]; found && json.Unmarshal(raw, &services) != nil {
-		return nil, errors.New("template api services are not a list")
-	}
-	if !slices.Contains(services, routingService) {
-		services = append(services, routingService)
-	}
-	apiSection["services"], _ = json.Marshal(services)
+	_ = json.Unmarshal(next["routing"], &routing)
+	_ = json.Unmarshal(next["api"], &apiSection)
+	_ = json.Unmarshal(apiSection["services"], &services)
+	routing["rules"], _ = json.Marshal(append([]json.RawMessage{api}, rules...))
+	next["routing"], _ = json.Marshal(routing)
+	apiSection["services"], _ = json.Marshal(append(services, routingService))
 	next["api"], _ = json.Marshal(apiSection)
 	return next, nil
-}
-
-// decodeObject reads an optional JSON object into a map that is never nil.
-func decodeObject(raw json.RawMessage, out *map[string]json.RawMessage) error {
-	if len(raw) != 0 && json.Unmarshal(raw, out) != nil {
-		return errors.New("template section is not an object")
-	}
-	if *out == nil {
-		*out = map[string]json.RawMessage{}
-	}
-	return nil
 }
 
 // isAPIRule recognizes the panel's rule for its own api inbound as 3x-ui does.
@@ -139,26 +163,11 @@ func testConfig(config, template map[string]json.RawMessage) []byte {
 // sameManaged compares the managed parts by content, not by spelling.
 func sameManaged(a, b map[string]json.RawMessage) bool {
 	for _, key := range managedKeys {
-		if !bytes.Equal(canonical(a[key]), canonical(b[key])) {
+		if !bytes.Equal(panel.Canonical(a[key]), panel.Canonical(b[key])) {
 			return false
 		}
 	}
 	return true
-}
-
-// canonical spells JSON one way: Go writes object keys in order.
-func canonical(raw json.RawMessage) []byte {
-	if len(raw) == 0 {
-		return nil
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if decoder.Decode(&value) != nil {
-		return raw
-	}
-	out, _ := json.Marshal(value)
-	return out
 }
 
 func hasService(config map[string]json.RawMessage, service string) bool {
@@ -183,7 +192,7 @@ func builtinOutbounds(config map[string]json.RawMessage) []byte {
 		}
 	}
 	raw, _ := json.Marshal(builtin)
-	return canonical(raw)
+	return panel.Canonical(raw)
 }
 
 func firstOutbound(config map[string]json.RawMessage) string {

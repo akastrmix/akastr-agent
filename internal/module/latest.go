@@ -20,10 +20,13 @@ type Latest struct {
 	interval time.Duration
 	sample   func(context.Context) ([]byte, error)
 	wake     chan struct{}
+	onChange bool
 
 	mu      sync.Mutex
 	pending *protocol.ReportBody
 	data    []byte
+	// acknowledged is the last sample Cloud took, kept only with onChange.
+	acknowledged []byte
 }
 
 var _ Reporter = (*Latest)(nil)
@@ -31,6 +34,14 @@ var _ Reporter = (*Latest)(nil)
 // NewLatest reports as kind the JSON value sample returns.
 func NewLatest(kind string, interval time.Duration, sample func(context.Context) ([]byte, error)) *Latest {
 	return &Latest{kind: kind, interval: interval, sample: sample, wake: make(chan struct{}, 1)}
+}
+
+// NewLatestOnChange is NewLatest for facts that seldom change: a sample equal
+// to the last one Cloud acknowledged is not sent. A new process sends it once.
+func NewLatestOnChange(kind string, interval time.Duration, sample func(context.Context) ([]byte, error)) *Latest {
+	l := NewLatest(kind, interval, sample)
+	l.onChange = true
+	return l
 }
 
 func (l *Latest) Run(ctx context.Context, publish Publish) error {
@@ -55,6 +66,12 @@ func (l *Latest) tick(ctx context.Context, publish Publish) {
 	// The report is stored before it is sent: an acknowledgement arriving
 	// first would match nothing.
 	l.mu.Lock()
+	// While a report is pending, Cloud may hold it instead of the last
+	// acknowledged one, so going back to that one is sent too.
+	if l.onChange && l.pending == nil && bytes.Equal(l.acknowledged, data) {
+		l.mu.Unlock()
+		return
+	}
 	if l.pending == nil || !bytes.Equal(l.data, data) {
 		// Plain bytes would go out as a base64 string, which Cloud refuses by
 		// closing the connection.
@@ -79,6 +96,9 @@ func (l *Latest) Acknowledge(reportID string) (bool, error) {
 	defer l.mu.Unlock()
 	if l.pending == nil || l.pending.ReportID != reportID {
 		return false, nil
+	}
+	if l.onChange {
+		l.acknowledged = l.data
 	}
 	l.pending, l.data = nil, nil
 	return true, nil

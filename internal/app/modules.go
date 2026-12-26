@@ -183,7 +183,11 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 			return err
 		}
 		runtime.desired.Add(xui.Name, panel)
+		// Cloud holds what the routing module writes in the template, so the
+		// panel's backup leaves it out while the module is on.
+		var reduceTemplate xui.Reduce
 		if m.routing != nil {
+			reduceTemplate = routing.WithoutManaged
 			runtime.desired.Add(routing.Name, routing.New(client))
 			runtime.reporters = append(runtime.reporters, routing.NewHealth(checks))
 		}
@@ -199,7 +203,8 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 		connections := ledger.New(lines, ended)
 		runtime.workers = append(runtime.workers, connections)
-		runtime.reporters = append(runtime.reporters, xui.NewSnapshots(panel, connections.Connections))
+		runtime.reporters = append(runtime.reporters, xui.NewSnapshots(panel, connections.Connections),
+			xui.NewBackup(client, reduceTemplate))
 		if m.rateLimit != nil {
 			limiter := ratelimit.New(connections)
 			runtime.desired.Add(ratelimit.Name, limiter)

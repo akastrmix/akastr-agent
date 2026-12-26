@@ -407,7 +407,7 @@ func planRules(live []liveRule, target []string) (appendAll bool, old []string, 
 func editedRules(config map[string]json.RawMessage, rules []json.RawMessage, tags []string) bool {
 	want := make(map[string][]byte, len(tags))
 	for i, tag := range tags {
-		want[tag] = canonical(rules[i])
+		want[tag] = panel.Canonical(rules[i])
 	}
 	var routing struct {
 		Rules []json.RawMessage `json:"rules"`
@@ -420,7 +420,7 @@ func editedRules(config map[string]json.RawMessage, rules []json.RawMessage, tag
 		if json.Unmarshal(raw, &rule) != nil {
 			continue
 		}
-		if target, found := want[rule.RuleTag]; found && !bytes.Equal(canonical(raw), target) {
+		if target, found := want[rule.RuleTag]; found && !bytes.Equal(panel.Canonical(raw), target) {
 			return true
 		}
 	}

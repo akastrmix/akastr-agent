@@ -1,5 +1,6 @@
 // Package xui keeps the Cloud-owned clients of the local 3x-ui panel in their
-// target state and reports the panel's inbounds with those clients' traffic.
+// target state, reports the panel's inbounds with those clients' traffic, and
+// sends Cloud a backup of what only the panel holds.
 // Cloud owns a client exactly when its email starts with ak-; the module never
 // creates or edits an inbound and never touches any other client.
 package xui
@@ -24,10 +25,13 @@ const (
 	// KindSnapshot reports the panel's inbounds, the owned clients' traffic
 	// and connections, and whether Xray counts Vision downloads as they flow.
 	KindSnapshot = "xui.snapshot"
-	ownedPrefix  = "ak-"
-	visionFlow   = "xtls-rprx-vision"
-	maxSafeInt   = 1<<53 - 1
-	maxComment   = 200
+	// KindBackup reports the inbounds with their private keys and the Xray
+	// template, without what Cloud manages in them.
+	KindBackup  = "xui.backup"
+	ownedPrefix = "ak-"
+	visionFlow  = "xtls-rprx-vision"
+	maxSafeInt  = 1<<53 - 1
+	maxComment  = 200
 )
 
 // settings is the part of an inbound's settings the module reads.

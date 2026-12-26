@@ -78,3 +78,49 @@ func TestLatestSendsTheNewestUntilAcknowledged(t *testing.T) {
 		t.Fatalf("a failed sample sent %d reports", len(sent)-4)
 	}
 }
+
+// A sample that seldom changes, such as a panel backup, goes out until Cloud
+// acknowledges it and then only when it changed.
+func TestLatestOnChangeSendsUntilAcknowledgedThenOnlyChanges(t *testing.T) {
+	data := `{"n":1}`
+	l := NewLatestOnChange("xui.backup", time.Minute, func(context.Context) ([]byte, error) { return []byte(data), nil })
+	var sent []protocol.ReportBody
+	online := false
+	tick := func(want int) {
+		t.Helper()
+		l.tick(context.Background(), func(r protocol.ReportBody) error {
+			if !online {
+				return errors.New("no session")
+			}
+			sent = append(sent, r)
+			return nil
+		})
+		if len(sent) != want {
+			t.Fatalf("sent %d reports, want %d", len(sent), want)
+		}
+	}
+	acknowledge := func() {
+		t.Helper()
+		if ok, _ := l.Acknowledge(sent[len(sent)-1].ReportID); !ok {
+			t.Fatal("acknowledgement not taken")
+		}
+	}
+
+	tick(0)
+	online = true
+	tick(1) // a session is ready
+	tick(2) // it ended before the acknowledgement
+	if sent[1].ReportID != sent[0].ReportID {
+		t.Fatal("the same sample went again under another id")
+	}
+	acknowledge()
+	tick(2)
+	data = `{"n":2}`
+	tick(3)
+	// Cloud may have taken the change although its acknowledgement was lost, so
+	// going back must reach it.
+	data = `{"n":1}`
+	tick(4)
+	acknowledge()
+	tick(4)
+}

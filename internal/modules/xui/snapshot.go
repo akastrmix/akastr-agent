@@ -18,7 +18,7 @@ import (
 const (
 	snapshotInterval = time.Minute
 	// Leaves room for the envelope within protocol.MaxMessage.
-	maxSnapshotBytes = 900 * 1024
+	maxReportBytes = 900 * 1024
 )
 
 // NewSnapshots reports the panel's inbounds, the owned clients' traffic and
@@ -113,7 +113,7 @@ func (s *snapshots) read(ctx context.Context) ([]byte, error) {
 	}
 	result.Connections = ownedConnections(s.connections())
 	data, err := json.Marshal(result)
-	if err != nil || len(data) > maxSnapshotBytes {
+	if err != nil || len(data) > maxReportBytes {
 		return nil, errorCode("xui_snapshot_too_large")
 	}
 	return data, nil
@@ -164,10 +164,10 @@ func (s *snapshots) readPanel(ctx context.Context) (snapshot, error) {
 // publicConfig keeps what a client needs to connect to an inbound Cloud can
 // deliver, and only network and security of any other. Everything is copied
 // from an allowlist, so other users' credentials, private keys, ECH server
-// keys, seeds, certificates and server-side passwords never leave the node,
-// including fields 3x-ui adds later. finalmask holds obfuscation every client
-// must also use; tcpSettings is reduced to its header type, which tells Cloud
-// whether the TCP transport is plain.
+// keys, seeds, certificates and server-side passwords stay out of a snapshot,
+// which Cloud keeps readable, including fields 3x-ui adds later. finalmask
+// holds obfuscation every client must also use; tcpSettings is reduced to its
+// header type, which tells Cloud whether the TCP transport is plain.
 func publicConfig(ib panel.Inbound) (json.RawMessage, json.RawMessage) {
 	var settings, stream map[string]any
 	_ = json.Unmarshal([]byte(ib.Settings), &settings)
