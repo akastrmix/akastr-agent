@@ -42,10 +42,12 @@ func PinnedPath(root string) string {
 
 // GitHub's raw downloads answer some requests with a passing 503. Without the
 // script a node can neither install nor update, so a failed download is tried
-// again a few times, waiting a little longer each time.
+// again a few times, waiting a little longer each time. All attempts together
+// stay within the two minutes `prepare` has.
 const (
 	downloadAttempts = 5
 	downloadWait     = 2 * time.Second
+	downloadTimeout  = 15 * time.Second
 )
 
 // EnsurePinnedScript downloads and verifies the pinned script when path does
@@ -55,7 +57,7 @@ func EnsurePinnedScript(ctx context.Context, client *http.Client, path string) e
 		return nil
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
+		client = &http.Client{Timeout: downloadTimeout}
 	}
 	contents, err := downloadPinnedScript(ctx, client)
 	for attempt := 1; err != nil && attempt < downloadAttempts; attempt++ {
