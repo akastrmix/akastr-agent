@@ -1,7 +1,6 @@
 package script
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,6 +40,14 @@ func PinnedPath(root string) string {
 	return filepath.Join(root, "ipquality", PinnedSHA256+".sh")
 }
 
+// GitHub's raw downloads answer some requests with a passing 503. Without the
+// script a node can neither install nor update, so a failed download is tried
+// again a few times, waiting a little longer each time.
+const (
+	downloadAttempts = 5
+	downloadWait     = 2 * time.Second
+)
+
 // EnsurePinnedScript downloads and verifies the pinned script when path does
 // not already hold it.
 func EnsurePinnedScript(ctx context.Context, client *http.Client, path string) error {
@@ -50,34 +57,46 @@ func EnsurePinnedScript(ctx context.Context, client *http.Client, path string) e
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Minute}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://raw.githubusercontent.com/xykt/IPQuality/"+PinnedCommit+"/ip.sh", nil)
-	if err != nil {
-		return err
+	contents, err := downloadPinnedScript(ctx, client)
+	for attempt := 1; err != nil && attempt < downloadAttempts; attempt++ {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("download IPQuality script: %w", err)
+		case <-time.After(time.Duration(attempt) * downloadWait):
+		}
+		contents, err = downloadPinnedScript(ctx, client)
 	}
-	response, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("download IPQuality script: %w", err)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download IPQuality script: HTTP %d", response.StatusCode)
-	}
-	var contents bytes.Buffer
-	if _, err := io.Copy(&contents, io.LimitReader(response.Body, 4*1024*1024)); err != nil {
-		return fmt.Errorf("download IPQuality script: %w", err)
-	}
-	if digest(contents.Bytes()) != PinnedSHA256 {
+	if digest(contents) != PinnedSHA256 {
 		return errors.New("IPQuality script integrity check failed")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	temporary := path + ".download"
-	if err := os.WriteFile(temporary, contents.Bytes(), 0o755); err != nil {
+	if err := os.WriteFile(temporary, contents, 0o755); err != nil {
 		return err
 	}
 	return os.Rename(temporary, path)
+}
+
+func downloadPinnedScript(ctx context.Context, client *http.Client) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"https://raw.githubusercontent.com/xykt/IPQuality/"+PinnedCommit+"/ip.sh", nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", response.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(response.Body, 4*1024*1024))
 }
 
 // RemoveOtherScripts deletes scripts of earlier pins from directory, which
