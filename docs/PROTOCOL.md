@@ -375,7 +375,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 - 协议固定为 `2026-11-01.v12`，不自动降级，也不接受协议之外的字段。
 - bootstrap/enrollment 使用机器 token，WSS 与更新检查只使用本地 Ed25519 private key；机器 token 不进入 WSS query、frame、更新请求或服务端日志。
 - 后台安装命令可以包含长期机器 token，但不得包含 SOCKS5 password 或 ChangeIP bearer；token 不得写入 URL。
-- 上报和普通日志不得含密码、私钥、原始链接或脚本输出；例外是 `xui.backup` 上报，它就是用来保存服务端私钥的，Cloud 须加密保存、不写日志。受管客户端凭据只出现在 Cloud 下发的 `state.put` 中，Agent 不写入磁盘或日志。
+- 上报和普通日志不得含密码、私钥、原始链接或脚本输出；例外是 `xui.backup` 上报，它就是用来保存服务端私钥的，Cloud 须加密保存、不写日志。受管客户端凭据只出现在 Cloud 下发的 `state.put` 中，以及 `settings` 无法解析而原样带上的 `xui.backup` 中；Agent 不写入磁盘或日志。
 - 公网 IPv4 字段拒绝 private、loopback、link-local、CGNAT、文档/基准测试、组播和保留网段。
 - Agent 不实现任意命令、远程 shell 或 HTTP 控制端点；唯一例外是默认关闭的 `diagnostics` 模块，它只在[诊断](#诊断)所述的只读沙盒里运行脚本。
 - 修改认证、消息字段、持久 payload 或发布边界时，仍须按 Cloud ADR 0024 在实施前批准；共享契约变化核对双方实现，仅修改实际受影响的一侧或双方。跨仓库验证范围见 Cloud `docs/AGENT_INTEGRATION.md`。

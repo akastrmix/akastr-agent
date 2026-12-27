@@ -94,6 +94,14 @@ func TestBackupHoldsWhatOnlyThePanelHas(t *testing.T) {
 	if got != want {
 		t.Fatalf("backup\n%s\nwant\n%s", got, want)
 	}
+
+	// Settings that are not JSON to the end stay whole: what follows may be a key.
+	damaged := `{"clients":[` + customer + `]} "secretKey":"wg-damaged"`
+	got, err = startBackup(t, &backupPanel{inbounds: strings.Replace(`[`+wireguard+`]`, `"{\"secretKey\": \"wg-private\"}"`, quote(damaged), 1),
+		template: operatorTemplate}, nil)()
+	if err != nil || !strings.Contains(got, `"settings":`+quote(damaged)+`,`) {
+		t.Fatalf("damaged settings were cut (%v): %s", err, got)
+	}
 }
 
 // Cloud keeps a new version whenever the bytes differ: one per traffic count

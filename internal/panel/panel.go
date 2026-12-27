@@ -264,8 +264,12 @@ func (c *Client) TestOutbound(ctx context.Context, outbound, all json.RawMessage
 }
 
 // Canonical spells JSON one way: Go writes object keys in order. Numbers keep
-// their digits, and text that is not JSON stays as it is.
+// their digits, and text that is not one JSON value to its end stays as it is.
 func Canonical(raw []byte) []byte {
+	// The decoder would stop after the first value and drop what follows.
+	if !json.Valid(raw) {
+		return raw
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var value any
