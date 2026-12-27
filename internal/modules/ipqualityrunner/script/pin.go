@@ -18,14 +18,15 @@ import (
 // its own digest, so a candidate that changes the pin never alters the script
 // used by the deployment it may roll back to.
 //
-// 7eb9bd0b is upstream's last AGPLv3 commit. From 4d535ad5 (2026-12-12) it is
-// under XYCS-1.0, which binds a service like this one to show upstream's
-// sponsor ads, report every run to its counter and publish the wrapper's
-// source; settle that with the owner before pinning anything newer.
+// Upstream is under XYCS-1.0. Its author exempts this service from showing the
+// sponsor ads and publishing the wrapper's source, for this and later versions,
+// as long as the conditions in Cloud's docs/features/changeip.md are kept; one
+// of them is met here: the script's own run counter is neither removed nor
+// blocked.
 const (
-	PinnedCommit  = "7eb9bd0be893e9fe639afa1f0978242ddbd80309"
-	PinnedVersion = "7eb9bd0be893"
-	PinnedSHA256  = "7e2004d84d42d154da92ddcf24fc0408eea18992d38e5e17aeec528d11f46363"
+	PinnedCommit  = "e679006dc74850db7880feb21c7b477b49592782"
+	PinnedVersion = "e679006dc748"
+	PinnedSHA256  = "e1dd3701566723110daf29c56b57847d8333ad74d69c06bb5cb01b8cf59906d5"
 )
 
 // Debian packages that provide requiredCommands. Keep each list on one line:
