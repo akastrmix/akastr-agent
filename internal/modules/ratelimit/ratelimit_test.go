@@ -291,6 +291,20 @@ func TestLimiterRemovesEverythingOnFailure(t *testing.T) {
 
 // When rules cannot be removed, no target is confirmed, not even a release:
 // Cloud would otherwise show a user as unlimited while still limited.
+// The log says why tc refused a batch, never which client it was about.
+func TestReasonNamesNoClient(t *testing.T) {
+	batch := "actions replace action police index 1\nfilter add dev eth0 egress flower dst_ip 203.0.113.9 dst_port 4000\n"
+	for printed, want := range map[string]string{
+		"RTNETLINK answers: File exists\nWe have an error talking to the kernel\nCommand failed -:2\n": "RTNETLINK answers: File exists (filter add)",
+		"Error: inet prefix is expected rather than \"203.0.113.9\".\n":                                `Error: inet prefix is expected rather than "...".`,
+		"": "",
+	} {
+		if got := reason(printed, batch); got != want {
+			t.Errorf("reason(%q) = %q, want %q", printed, got, want)
+		}
+	}
+}
+
 func TestFailedRemovalConfirmsNothing(t *testing.T) {
 	log := &fakeLedger{flows: map[string][]ledger.Flow{"ak-a": {tcp("203.0.113.1:1000")}}}
 	tc := &fakeTC{out: map[string]string{}}
