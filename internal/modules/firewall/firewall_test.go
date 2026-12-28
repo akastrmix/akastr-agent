@@ -20,6 +20,7 @@ type fakeHost struct {
 	mu        sync.Mutex
 	table     string
 	loads     []string
+	loadFails bool
 	reachable func() bool
 	probes    int
 	conntrack int64
@@ -49,6 +50,9 @@ func (h *fakeHost) installed(context.Context) (string, error) {
 func (h *fakeHost) load(_ context.Context, script string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.loadFails {
+		return errors.New("nft refused")
+	}
 	h.loads = append(h.loads, script)
 	switch {
 	case script == remove():
@@ -373,6 +377,134 @@ func TestFailedLookupKeepsTheLastAddresses(t *testing.T) {
 	if len(status) != 1 || !status[0].Failed || status[0].Addresses[0] != "198.51.100.9" {
 		t.Fatalf("domain status %+v", status)
 	}
+}
+
+// homeTarget lets the set home, which follows a domain, reach one port.
+func homeTarget(port int) json.RawMessage {
+	raw := target("enforce", port, `{"home":{"addresses":[],"domains":["home.example.com"]}}`)
+	return json.RawMessage(strings.Replace(string(raw), `"sources":"any"`, `"sources":["home"]`, 1))
+}
+
+// resolves answers every lookup with the address at answer.
+func resolves(f *Firewall, answer *string) {
+	f.resolve = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(*answer)}, nil
+	}
+}
+
+// The addresses a rule lets in must reach the table: one that stays out locks
+// the owner out, one that stays in leaves a stranger's address allowed.
+func TestAFailedMemberUpdateIsMadeAtTheNextLookup(t *testing.T) {
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, t.TempDir())
+	answer := "198.51.100.1"
+	resolves(f, &answer)
+	started(t, f)
+	if code := apply(t, f, homeTarget(22)); code != "" || !installedMember(h, answer) {
+		t.Fatalf("code %q, table %q", code, h.table)
+	}
+	answer, h.loadFails = "198.51.100.2", true
+	f.refresh(context.Background())
+	h.loadFails = false
+	f.refresh(context.Background())
+	if !installedMember(h, answer) {
+		t.Fatalf("the failed update was not made again: %q", h.table)
+	}
+	loads := len(h.loads)
+	f.refresh(context.Background())
+	f.refresh(context.Background())
+	if len(h.loads) != loads {
+		t.Fatalf("loaded again for the same answers: %q", h.loads[loads:])
+	}
+}
+
+func TestANewProcessLoadsTheMembersOnce(t *testing.T) {
+	dir := t.TempDir()
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, dir)
+	answer := "198.51.100.1"
+	resolves(f, &answer)
+	started(t, f)
+	apply(t, f, homeTarget(22))
+	// The new address reaches the state file but not the table.
+	answer, h.loadFails = "198.51.100.2", true
+	f.refresh(context.Background())
+	h.loadFails = false
+	next := newTestFirewall(t, h, dir)
+	resolves(next, &answer)
+	started(t, next)
+	loads := len(h.loads)
+	next.refresh(context.Background())
+	next.refresh(context.Background())
+	if !installedMember(h, answer) || len(h.loads) != loads+1 {
+		t.Fatalf("%d loads, table %q", len(h.loads)-loads, h.table)
+	}
+}
+
+func TestAChangedAddressReachesTheRestoredTable(t *testing.T) {
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, t.TempDir())
+	answer := "198.51.100.1"
+	resolves(f, &answer)
+	started(t, f)
+	apply(t, f, homeTarget(22))
+	calls := 0
+	h.reachable = func() bool { calls++; return calls == 1 }
+	if code := apply(t, f, homeTarget(23)); code != codeUnconfirmed {
+		t.Fatalf("cut-off target code = %q", code)
+	}
+	answer = "198.51.100.2"
+	f.refresh(context.Background())
+	if !strings.Contains(h.table, "tcp dport { 22 } accept") || !installedMember(h, answer) {
+		t.Fatalf("table %q", h.table)
+	}
+}
+
+// A table installed whole brings other members than the last member update:
+// going back to that update's addresses is a change.
+func TestAddressesThatChangeBackAfterAReplacedTableAreLoaded(t *testing.T) {
+	for name, replace := range map[string]func(*testing.T, *Firewall, *fakeHost){
+		"the same target": func(t *testing.T, f *Firewall, _ *fakeHost) {
+			if code := apply(t, f, homeTarget(22)); code != "" {
+				t.Fatal(code)
+			}
+		},
+		"the previous one after a target that failed": func(t *testing.T, f *Firewall, h *fakeHost) {
+			calls := 0
+			h.reachable = func() bool { calls++; return calls == 1 }
+			if code := apply(t, f, homeTarget(23)); code != codeUnconfirmed {
+				t.Fatal(code)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &fakeHost{}
+			f := newTestFirewall(t, h, t.TempDir())
+			first, second := "198.51.100.1", "198.51.100.2"
+			answer := first
+			resolves(f, &answer)
+			started(t, f)
+			apply(t, f, homeTarget(22))
+			f.refresh(context.Background())
+			// Someone flushes the rules, so the new address waits for the table.
+			answer, h.table = second, ""
+			f.refresh(context.Background())
+			replace(t, f, h)
+			if !installedMember(h, second) {
+				t.Fatalf("table after the change %q", h.table)
+			}
+			answer = first
+			f.refresh(context.Background())
+			if !installedMember(h, first) || installedMember(h, second) {
+				t.Fatalf("table after the change back %q", h.table)
+			}
+		})
+	}
+}
+
+// installedMember says whether the table's IPv4 set home holds address.
+func installedMember(h *fakeHost, address string) bool {
+	return strings.Contains(h.table, "add element inet akastr_firewall m_home_4 { "+address+" }")
 }
 
 // Neither an empty set nor a missing source list can open the node to everyone.
