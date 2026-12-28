@@ -93,16 +93,25 @@ type status struct {
 }
 
 func (s *status) sample(ctx context.Context) ([]byte, error) {
-	return json.Marshal(s.read(ctx))
+	data, err := s.read(ctx)
+	if err != nil {
+		slog.Warn("firewall status unavailable", "error", err.Error())
+		return nil, err
+	}
+	return json.Marshal(data)
 }
 
-func (s *status) read(ctx context.Context) statusData {
+// read fails when nft does not say what is installed: any mode would be a
+// guess, and off would tell the owner the node is unprotected.
+func (s *status) read(ctx context.Context) (statusData, error) {
+	// Ahead of the time limit: it waits for lookups under way, which can be slow.
+	domains := s.firewall.domains()
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	data := statusData{
 		Mode: modeOff, SSHPorts: []int{}, PanelPort: s.panelPort, Listening: []listening{},
 		Hits:    hits{Final: []finalHit{}, Ceiling: []ceilingHit{}},
-		Domains: s.firewall.domains(), ForeignTables: []string{},
+		Domains: domains, ForeignTables: []string{},
 	}
 	sockets, err := readSockets(s.system.proc)
 	if err != nil {
@@ -115,11 +124,11 @@ func (s *status) read(ctx context.Context) statusData {
 		data.Conntrack = &conntrackUse{Count: count, Max: limit}
 	}
 	if toolMissing() || !nftablesLoaded() {
-		return data
+		return data, nil
 	}
 	tables, err := s.system.tables(ctx)
 	if err != nil {
-		return data
+		return statusData{}, err
 	}
 	present := false
 	for _, t := range tables {
@@ -131,18 +140,20 @@ func (s *status) read(ctx context.Context) statusData {
 	}
 	slices.Sort(data.ForeignTables)
 	if !present {
-		return data
+		return data, nil
 	}
-	if installed, err := s.system.installed(ctx); err == nil {
-		if mode, _, ok := parseMarker(installed); ok {
-			data.Mode = mode
-		}
+	installed, err := s.system.installed(ctx)
+	if err != nil {
+		return statusData{}, err
+	}
+	if mode, _, ok := parseMarker(installed); ok {
+		data.Mode = mode
 	}
 	// A table in mode off only forwards: there is nothing recorded.
 	if data.Mode != modeOff {
 		data.Hits = s.readHits(ctx)
 	}
-	return data
+	return data, nil
 }
 
 func (s *status) readHits(ctx context.Context) hits {
