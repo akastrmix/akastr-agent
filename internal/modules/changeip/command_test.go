@@ -3,6 +3,7 @@ package changeip
 import (
 	"context"
 	"os"
+	"os/exec"
 	"syscall"
 	"testing"
 	"time"
@@ -22,6 +23,16 @@ func TestCommandCompletesWithoutShell(t *testing.T) {
 	provider := newHelperProvider(t, "success", time.Second)
 	result := provider.Run(context.Background())
 	if result.Code != CodeCompleted {
+		t.Fatalf("Run() = %#v", result)
+	}
+}
+
+// What the program leaves running lives longer than the timeout; waiting for
+// it would report an unknown result and hold the lease as long as it runs.
+func TestCommandDoesNotWaitForWhatTheProgramLeftRunning(t *testing.T) {
+	provider := newHelperProvider(t, "leave", 2*time.Second)
+	result := provider.Run(context.Background())
+	if result.State != TriggerConfirmed || result.Code != CodeCompleted {
 		t.Fatalf("Run() = %#v", result)
 	}
 }
@@ -84,6 +95,15 @@ func helperProcess(mode string) {
 		os.Exit(0)
 	case "failure":
 		os.Exit(23)
+	case "leave":
+		left := exec.Command(os.Args[0])
+		left.Env = append(os.Environ(), "AKASTR_AGENT_HELPER_MODE=sleep")
+		left.Stdout = os.Stdout
+		left.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if left.Start() != nil {
+			os.Exit(99)
+		}
+		os.Exit(0)
 	case "sleep":
 		time.Sleep(5 * time.Second)
 		os.Exit(0)
