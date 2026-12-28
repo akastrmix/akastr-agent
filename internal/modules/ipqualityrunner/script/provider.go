@@ -95,11 +95,6 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 	if err != nil {
 		return Result{Code: "script_checksum_mismatch", CheckedAt: checkedAt}
 	}
-	scriptPath, err := writeTemporary(contents)
-	if err != nil {
-		return Result{Code: "script_start_failed", CheckedAt: checkedAt}
-	}
-	defer os.Remove(scriptPath)
 	upstream := netip.AddrPortFrom(expected, uint16(request.ProxyPort))
 	proxyAddress := upstream.String()
 	before, err := observeProxyIPv4(ctx, proxyAddress, profile)
@@ -109,14 +104,36 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 	if before != request.ExpectedIPv4 {
 		return Result{Code: "stale_expected_ipv4", IPv4Before: before, IPv4After: before, CheckedAt: checkedAt}
 	}
-	runContext, cancel := context.WithTimeout(ctx, p.config.Timeout)
-	defer cancel()
-	relay, err := startSOCKSRelay(runContext, upstream, profile)
+	relay, err := startSOCKSRelay(ctx, upstream, profile)
 	if err != nil {
 		return Result{Code: "proxy_relay_failed", IPv4Before: before, CheckedAt: checkedAt}
 	}
 	defer relay.Close()
-	process := scriptCommand(scriptPath, "-4", "-n", "-x", relay.URL())
+	reportURL, code := runScript(ctx, p.config.Timeout, contents, relay.URL())
+	if code != "" {
+		return Result{Code: code, IPv4Before: before, CheckedAt: p.now().UTC()}
+	}
+	after, err := observeProxyIPv4(ctx, proxyAddress, profile)
+	if err != nil {
+		return Result{Code: "proxy_postflight_failed", ReportURL: reportURL, IPv4Before: before, CheckedAt: p.now().UTC()}
+	}
+	if after != before {
+		return Result{Code: "proxy_ipv4_changed", ReportURL: reportURL, IPv4Before: before, IPv4After: after, CheckedAt: p.now().UTC()}
+	}
+	return Result{Code: "report_ready", ReportURL: reportURL, IPv4Before: before, IPv4After: after, CheckedAt: p.now().UTC()}
+}
+
+// runScript runs the script's contents through the proxy at proxyURL and
+// returns the report link it printed, or the code that says why there is none.
+func runScript(ctx context.Context, timeout time.Duration, contents []byte, proxyURL string) (reportURL, code string) {
+	scriptPath, err := writeTemporary(contents)
+	if err != nil {
+		return "", "script_start_failed"
+	}
+	defer os.Remove(scriptPath)
+	runContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	process := scriptCommand(scriptPath, "-4", "-n", "-x", proxyURL)
 	output := &limitedBuffer{limit: maxOutputBytes}
 	process.Stdout = output
 	process.Stderr = io.Discard
@@ -124,7 +141,7 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 	// process group, would otherwise keep Wait and the Runner's only slot.
 	process.WaitDelay = 5 * time.Second
 	if err := process.Start(); err != nil {
-		return Result{Code: "script_start_failed", IPv4Before: before, CheckedAt: checkedAt}
+		return "", "script_start_failed"
 	}
 	done := make(chan error, 1)
 	go func() { done <- process.Wait() }()
@@ -137,27 +154,11 @@ func (p *Provider) Run(ctx context.Context, request Request) Result {
 	case <-runContext.Done():
 		terminateProcess(process)
 		<-done
-		code := "script_timed_out"
 		if ctx.Err() != nil {
-			code = "cancelled"
+			return "", "cancelled"
 		}
-		return Result{Code: code, IPv4Before: before, CheckedAt: p.now().UTC()}
+		return "", "script_timed_out"
 	}
-	reportURL, outputCode := interpretScriptOutput(output, processError)
-	if outputCode != "" {
-		return Result{Code: outputCode, IPv4Before: before, CheckedAt: p.now().UTC()}
-	}
-	after, err := observeProxyIPv4(ctx, proxyAddress, profile)
-	if err != nil {
-		return Result{Code: "proxy_postflight_failed", ReportURL: reportURL, IPv4Before: before, CheckedAt: p.now().UTC()}
-	}
-	if after != before {
-		return Result{Code: "proxy_ipv4_changed", ReportURL: reportURL, IPv4Before: before, IPv4After: after, CheckedAt: p.now().UTC()}
-	}
-	return Result{Code: "report_ready", ReportURL: reportURL, IPv4Before: before, IPv4After: after, CheckedAt: p.now().UTC()}
-}
-
-func interpretScriptOutput(output *limitedBuffer, processError error) (string, string) {
 	if output.overflow {
 		return "", "script_output_too_large"
 	}
@@ -165,8 +166,8 @@ func interpretScriptOutput(output *limitedBuffer, processError error) (string, s
 	// the data sources. A link too long for the journal (JSON writes each &
 	// as six bytes) is not the script's.
 	if found := reportURLPattern.FindAllString(output.buffer.String(), -1); len(found) > 0 {
-		if reportURL := found[len(found)-1]; len(reportURL) <= maxReportURLBytes {
-			return reportURL, ""
+		if last := found[len(found)-1]; len(last) <= maxReportURLBytes {
+			return last, ""
 		}
 	}
 	if processError != nil {
