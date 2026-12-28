@@ -525,15 +525,15 @@ func (f *Firewall) restore(ctx context.Context) {
 
 // putBack installs the last confirmed rules with forwards, or only the
 // forwards, where the table is gone. It never probes: Cloud confirmed these
-// rules, and after a reboot the network may not be up yet. It reports whether
-// it installed anything.
+// rules, and after a reboot the network may not be up yet. It reports false
+// only for a failed install; with nothing to install, no table is right.
 func (f *Firewall) putBack(ctx context.Context, forwards []Forward) bool {
 	previous := off()
 	if f.state.Confirmed != nil {
 		previous = *f.state.Confirmed
 	}
 	if !wantsTable(previous.Mode, forwards) {
-		return false
+		return true
 	}
 	// The order of every install: the tracking limit, forwarding, the table.
 	if f.raiseConntrack(ctx) != "" {

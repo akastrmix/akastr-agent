@@ -274,6 +274,44 @@ func TestFlushedRulesComeBackWhileTheNewestTargetFailed(t *testing.T) {
 	}
 }
 
+// The last forward can go while the table is flushed and the rules still fail:
+// with nothing to put back it must still be forgotten, or its old connections
+// keep going and the next start installs it again.
+func TestAForwardDroppedWhileTheTableIsFlushedIsForgotten(t *testing.T) {
+	landing := forward("tcp", 34820, "203.0.113.7")
+	for name, confirmed := range map[string]json.RawMessage{
+		"confirmed mode off":  forwarding(target("off", 22), landing),
+		"no confirmed target": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			h := &fakeHost{}
+			f := newTestFirewall(t, h, dir)
+			started(t, f)
+			if confirmed != nil {
+				if code := apply(t, f, confirmed); code != "" {
+					t.Fatal(code)
+				}
+			}
+			calls := 0
+			h.reachable = func() bool { calls++; return calls == 1 }
+			if code := apply(t, f, forwarding(target("enforce", 23), landing)); code != codeUnconfirmed || h.forwards() == "" || !h.ipForward {
+				t.Fatalf("cut-off target: code %q, forwards %q, ip_forward %v", code, h.forwards(), h.ipForward)
+			}
+			h.table = ""
+			if code := apply(t, f, target("enforce", 23)); code != codeUnconfirmed || h.table != "" || h.ipForward ||
+				strings.Join(h.forgotten, ",") != "tcp/34820->203.0.113.7:34820" {
+				t.Fatalf("code %q, table %q, ip_forward %v, forgotten %v", code, h.table, h.ipForward, h.forgotten)
+			}
+			loads := len(h.loads)
+			started(t, newTestFirewall(t, h, dir))
+			if len(h.loads) != loads || h.ipForward {
+				t.Fatalf("a new process loaded %q, ip_forward %v", h.loads[loads:], h.ipForward)
+			}
+		})
+	}
+}
+
 func TestUnreachableCloudBeforeTheChangeChangesNothing(t *testing.T) {
 	h := &fakeHost{reachable: func() bool { return false }}
 	f := newTestFirewall(t, h, t.TempDir())
