@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"time"
@@ -51,10 +50,9 @@ func (p *commandProvider) Run(ctx context.Context) Result {
 	runContext, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
+	// Its output goes to /dev/null: with a pipe, Wait would last as long as
+	// whatever the program leaves running, which may stay.
 	process := exec.Command(p.program)
-	process.Stdin = nil
-	process.Stdout = io.Discard
-	process.Stderr = io.Discard
 	configureProcess(process)
 	if err := process.Start(); err != nil {
 		return Result{State: TriggerFailed, Code: CodeStartFailed, FinishedAt: p.now().UTC()}

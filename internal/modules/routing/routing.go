@@ -8,7 +8,6 @@
 package routing
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -179,7 +178,19 @@ type Module struct {
 	panel Panel
 	xray  xray
 	wait  time.Duration
-	mu    sync.Mutex
+
+	mu sync.Mutex
+	// restarted is the last restart, until a pass ends well. Every restart
+	// cuts off all customers of the node, so one that did not help is not
+	// repeated; see restart.
+	restarted *restarted
+}
+
+// restarted is one restart the module asked the panel for: the template it
+// was for, the Xray it was to replace, and the one it produced, once seen.
+type restarted struct {
+	template map[string]json.RawMessage
+	from, to string
 }
 
 var _ module.Desired = (*Module)(nil)
@@ -223,6 +234,13 @@ func (m *Module) apply(ctx context.Context, t Target) string {
 	if err != nil {
 		return codeXrayUnavailable
 	}
+	if r := m.restarted; r != nil && r.to == "" {
+		if running.pid == r.from {
+			m.restarted = nil // the panel refused it: nobody was cut off
+		} else {
+			r.to = running.pid // it came after the wait was over
+		}
+	}
 	inbounds, err := m.panel.Inbounds(ctx)
 	if err != nil {
 		return codePanelFailed
@@ -256,24 +274,34 @@ func (m *Module) apply(ctx context.Context, t Target) string {
 			return codePanelFailed
 		}
 	}
-	// Only a restart adds the api service, Xray's default outbound is the
-	// first one it started with, and the built-in outbounds change only with a
-	// restart: someone may have edited them in the panel and restarted Xray.
-	// The same holds for a rule edited in place under its tag, as 3x-ui's
-	// settings page does: the running tags still match the target's.
-	if !hasService(running.config, routingService) || firstOutbound(running.config) != t.DefaultOutbound ||
-		!bytes.Equal(builtinOutbounds(running.config), builtinOutbounds(next)) || editedRules(running.config, rules, tags) {
-		if running, err = m.restart(ctx, running); err != nil || firstOutbound(running.config) != t.DefaultOutbound {
+	// Two things take a restart: an Xray that started with something else than
+	// the template, and a table with rules the Agent did not write or its own
+	// out of order. It is the takeover, or someone edited the template in the
+	// panel and restarted Xray. The first may lack the service that lists the
+	// rules, so it is not asked: planRules takes no table for an odd one.
+	var live []liveRule
+	if !startedOtherwise(running.config, next) {
+		if live, err = m.xray.rules(ctx, running); err != nil {
+			return codeXrayUnavailable
+		}
+	}
+	appendAll, old, ok := planRules(live, tags)
+	if !ok {
+		if running, err = m.restart(ctx, running, next, tags); err != nil {
 			return codeRestartFailed
 		}
 	}
-	return m.hotUpdate(ctx, running, t, rules, tags)
+	if code := m.hotUpdate(ctx, running, t, rules, appendAll, old); code != "" {
+		return code
+	}
+	m.restarted = nil
+	return ""
 }
 
 // hotUpdate adds the outbounds the rules need, brings the rule table to the
-// target's, then removes owned outbounds no rule uses any more. Open
-// connections keep going.
-func (m *Module) hotUpdate(ctx context.Context, running xrayRun, t Target, rules []json.RawMessage, tags []string) string {
+// target's as planRules found, then removes owned outbounds no rule uses any
+// more. Open connections keep going.
+func (m *Module) hotUpdate(ctx context.Context, running xrayRun, t Target, rules []json.RawMessage, appendAll bool, old []string) string {
 	present, err := m.xray.outbounds(ctx, running)
 	if err != nil {
 		return codeXrayUnavailable
@@ -290,26 +318,6 @@ func (m *Module) hotUpdate(ctx context.Context, running xrayRun, t Target, rules
 		if err := m.xray.addOutbounds(ctx, running, missing); err != nil {
 			return codeApplyFailed
 		}
-	}
-	live, err := m.xray.rules(ctx, running)
-	if err != nil {
-		return codeXrayUnavailable
-	}
-	appendAll, old, ok := planRules(live, tags)
-	if !ok {
-		// Rules the Agent did not write, or its own out of order: someone
-		// edited the rules in the panel and restarted Xray. The template holds
-		// the tested target, and Xray starts again with exactly it.
-		if running, err = m.restart(ctx, running); err != nil {
-			return codeRestartFailed
-		}
-		if live, err = m.xray.rules(ctx, running); err != nil {
-			return codeRestartFailed
-		}
-		if appendAll, old, ok = planRules(live, tags); !ok || appendAll || len(old) > 0 {
-			return codeRestartFailed
-		}
-		return ""
 	}
 	// A failed append leaves the old table as it was, a failed removal some of
 	// the old rules in front of the new ones; the next pass goes on from there.
@@ -338,17 +346,27 @@ func (m *Module) hotUpdate(ctx context.Context, running xrayRun, t Target, rules
 }
 
 // restart has the panel start Xray again from the template and waits for the
-// new process to answer on its api.
-func (m *Module) restart(ctx context.Context, old xrayRun) (xrayRun, error) {
+// new process to run exactly that. For the same template it leaves alone the
+// Xray an earlier restart produced: the next one would end the same way. A
+// changed target, or a process someone else started, may be restarted again.
+func (m *Module) restart(ctx context.Context, old xrayRun, template map[string]json.RawMessage, tags []string) (xrayRun, error) {
+	if r := m.restarted; r != nil && r.to == old.pid && sameManaged(r.template, template) {
+		return xrayRun{}, errors.New("restarting Xray did not help before")
+	}
+	m.restarted = &restarted{template: template, from: old.pid}
 	if err := m.panel.Restart(ctx); err != nil {
 		return xrayRun{}, err
 	}
 	deadline := time.Now().Add(m.wait)
 	for {
 		if running, err := m.xray.locate(); err == nil && running.pid != old.pid {
-			if _, err := m.xray.rules(ctx, running); err == nil {
-				if !hasService(running.config, routingService) {
-					return xrayRun{}, errors.New("the restarted Xray has no routing service")
+			m.restarted.to = running.pid
+			if startedOtherwise(running.config, template) {
+				return xrayRun{}, errors.New("the restarted Xray started with something else")
+			}
+			if live, err := m.xray.rules(ctx, running); err == nil {
+				if appendAll, others, ok := planRules(live, tags); !ok || appendAll || len(others) > 0 {
+					return xrayRun{}, errors.New("the restarted Xray has other rules")
 				}
 				return running, nil
 			}
@@ -399,32 +417,6 @@ func planRules(live []liveRule, target []string) (appendAll bool, old []string, 
 		return true, old, true
 	}
 	return false, nil, false
-}
-
-// editedRules says whether the running Xray started with one of the target's
-// rule tags on other contents. 3x-ui starts Xray with the template's rules as
-// they are, and the Agent never writes two contents under one tag.
-func editedRules(config map[string]json.RawMessage, rules []json.RawMessage, tags []string) bool {
-	want := make(map[string][]byte, len(tags))
-	for i, tag := range tags {
-		want[tag] = panel.Canonical(rules[i])
-	}
-	var routing struct {
-		Rules []json.RawMessage `json:"rules"`
-	}
-	_ = json.Unmarshal(config["routing"], &routing)
-	for _, raw := range routing.Rules {
-		var rule struct {
-			RuleTag string `json:"ruleTag"`
-		}
-		if json.Unmarshal(raw, &rule) != nil {
-			continue
-		}
-		if target, found := want[rule.RuleTag]; found && !bytes.Equal(panel.Canonical(raw), target) {
-			return true
-		}
-	}
-	return false
 }
 
 // xrayRule is one rule as Xray takes it. "type" is what 3x-ui writes on every

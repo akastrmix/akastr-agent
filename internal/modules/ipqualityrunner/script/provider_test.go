@@ -1,16 +1,18 @@
 package script
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -33,37 +35,59 @@ func TestNewRejectsMissingRuntimeDependency(t *testing.T) {
 	}
 }
 
-func TestReportURLIsRecognizedInNonZeroScriptOutput(t *testing.T) {
-	output := &limitedBuffer{limit: 1024}
-	_, _ = output.Write([]byte("completed\nhttps://Report.Check.Place/abc-123\n"))
-	got, code := interpretScriptOutput(output, errors.New("exit status 1"))
-	if got != "https://Report.Check.Place/abc-123" || code != "" {
-		t.Fatalf("interpretScriptOutput() = %q, %q", got, code)
+// Runs real scripts, as the pinned one runs: what they print and leave behind
+// must neither lose a report nor keep the Runner's only slot.
+func TestRunScript(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("switching to nobody needs root")
 	}
-}
-
-func TestInterpretScriptOutputFailures(t *testing.T) {
+	const link = "https://report.check.place/"
+	run := func(timeout time.Duration, script string) (string, string) {
+		return runScript(context.Background(), timeout, []byte(script), "socks5://127.0.0.1:1")
+	}
 	for _, test := range []struct {
-		name         string
-		output       string
-		overflow     bool
-		processError error
-		wantCode     string
+		name, script      string
+		timeout           time.Duration
+		wantURL, wantCode string
 	}{
-		{name: "non-zero without report", processError: errors.New("exit status 1"), wantCode: "script_failed"},
-		{name: "zero without report", wantCode: "report_url_missing"},
-		{name: "overflow takes precedence", output: "https://Report.Check.Place/complete", overflow: true, wantCode: "script_output_too_large"},
+		{name: "the last link, with the fixed arguments", script: "echo " + link + "source\necho https://Report.Check.Place/$1$2$3$4",
+			wantURL: "https://Report.Check.Place/-4-n-xsocks5://127.0.0.1:1"},
+		{name: "a link and a non-zero exit", script: "echo " + link + "a\nexit 1", wantURL: link + "a"},
+		{name: "no link", script: "echo report", wantCode: "report_url_missing"},
+		{name: "no link and a non-zero exit", script: "exit 1", wantCode: "script_failed"},
+		{name: "a link that is too long", script: "printf '" + link + "%01024d' 0", wantCode: "report_url_missing"},
+		{name: "too much output", script: "echo " + link + "a\nhead -c 2097153 /dev/zero | tr '\\0' x", wantCode: "script_output_too_large"},
+		{name: "a timeout", script: "echo " + link + "a\nsleep 20", timeout: 300 * time.Millisecond, wantCode: "script_timed_out"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			output := &limitedBuffer{limit: 1024}
-			_, _ = output.Write([]byte(test.output))
-			output.overflow = test.overflow
-			_, code := interpretScriptOutput(output, test.processError)
-			if code != test.wantCode {
-				t.Fatalf("interpretScriptOutput() code = %q, want %q", code, test.wantCode)
+			t.Parallel()
+			reportURL, code := run(cmp.Or(test.timeout, 20*time.Second), test.script)
+			if reportURL != test.wantURL || code != test.wantCode {
+				t.Fatalf("runScript() = %q, %q", reportURL, code)
 			}
 		})
 	}
+	t.Run("a background process ends with the script", func(t *testing.T) {
+		t.Parallel()
+		reportURL, code := run(20*time.Second, "sleep 20 >/dev/null 2>&1 &\necho "+link+"$!")
+		pid, err := strconv.Atoi(strings.TrimPrefix(reportURL, link))
+		if err != nil || code != "" {
+			t.Fatalf("runScript() = %q, %q", reportURL, code)
+		}
+		for deadline := time.Now().Add(2 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("it is still running")
+			}
+		}
+	})
+	t.Run("a process outside the group holding the output", func(t *testing.T) {
+		t.Parallel()
+		started := time.Now()
+		reportURL, code := run(20*time.Second, "setsid sleep 10 &\necho "+link+"a")
+		if took := time.Since(started); reportURL != link+"a" || code != "" || took > 8*time.Second {
+			t.Fatalf("runScript() = %q, %q after %s", reportURL, code, took)
+		}
+	})
 }
 
 // Whoever controls one of the script's data sources can run commands in it;

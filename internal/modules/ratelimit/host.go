@@ -29,7 +29,6 @@ type runner interface {
 
 type execTC struct{}
 
-// run keeps tc's output out of errors: batch lines name client addresses.
 func (execTC) run(ctx context.Context, stdin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -37,12 +36,34 @@ func (execTC) run(ctx context.Context, stdin string, args ...string) (string, er
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	var out, problem bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &problem
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("tc %s failed: %w", args[0], err)
+		return "", fmt.Errorf("tc %s failed: %w: %s", args[0], err, reason(problem.String(), stdin))
 	}
 	return out.String(), nil
+}
+
+var (
+	quoted    = regexp.MustCompile(`"[^"]*"`)
+	stoppedAt = regexp.MustCompile(`Command failed -:(\d+)`)
+)
+
+// reason is the first line of what tc printed and the kind of batch command it
+// stopped at, for the log. Batch lines name client addresses, which stay out:
+// of the command only its first two words are kept, and what tc quotes is an
+// argument it did not take.
+func reason(printed, batch string) string {
+	text, _, _ := strings.Cut(strings.TrimSpace(printed), "\n")
+	text = quoted.ReplaceAllString(text, `"..."`)
+	if m := stoppedAt.FindStringSubmatch(printed); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		if lines := strings.Split(batch, "\n"); n >= 1 && n <= len(lines) {
+			words := strings.Fields(lines[n-1])
+			text += " (" + strings.Join(words[:min(2, len(words))], " ") + ")"
+		}
+	}
+	return text
 }
 
 var ownIndex = regexp.MustCompile(`police 0x([0-9a-f]+)`)

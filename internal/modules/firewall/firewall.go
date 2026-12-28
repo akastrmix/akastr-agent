@@ -76,7 +76,7 @@ func ParseConfig(raw json.RawMessage) (Config, error) {
 func stateFile(dir string) string { return filepath.Join(dir, "state.json") }
 
 type Firewall struct {
-	host    host
+	host    *memberHost
 	file    *state.JSONFile
 	missing func() bool
 	resolve func(ctx context.Context, name string) ([]netip.Addr, error)
@@ -92,10 +92,31 @@ type Firewall struct {
 	// unsaved is set while state differs from the file: a restart would
 	// restore the file's.
 	unsaved bool
-	// membersBehind is set while the table's members may be older than the
-	// addresses resolved: their last update failed, or this process has not
-	// made one yet and the last one may have failed in an earlier process.
-	membersBehind bool
+}
+
+// memberHost is the host with the script that last set the members of its
+// table. Empty is unknown: in a new process, after a member update that
+// failed, and after any other script, since one that replaced or removed the
+// table left other members. Not knowing costs one more update that changes
+// nothing; a script kept for too long would skip one that is needed.
+type memberHost struct {
+	host
+	members string
+}
+
+func (h *memberHost) load(ctx context.Context, script string) error {
+	h.members = ""
+	return h.host.load(ctx, script)
+}
+
+// loadMembers replaces the members of the address sets in place.
+func (h *memberHost) loadMembers(ctx context.Context, r rendered) error {
+	script := r.syncMembers()
+	if err := h.load(ctx, script); err != nil {
+		return err
+	}
+	h.members = script
+	return nil
 }
 
 var (
@@ -114,10 +135,10 @@ func New(dir, controlEndpoint string) (*Firewall, error) {
 
 func newFirewall(h host, dir string) *Firewall {
 	return &Firewall{
-		host: h, file: state.NewJSONFile(stateFile(dir)),
+		host: &memberHost{host: h}, file: state.NewJSONFile(stateFile(dir)),
 		missing: toolMissing, resolve: lookup, now: time.Now,
 		confirmWindow: confirmWindow, confirmGap: confirmGap,
-		started: make(chan struct{}), state: emptyState(), membersBehind: true,
+		started: make(chan struct{}), state: emptyState(),
 	}
 }
 
@@ -207,7 +228,8 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 	f.resolveMissing(ctx, t)
 	forwards, forwardCode := f.openForwarding(ctx, f.pointed(t.Forwards))
 	r := render(t, f.state.resolved(), f.placement(forwards))
-	if _, digest, marked := parseMarker(installed); marked {
+	_, digest, marked := parseMarker(installed)
+	if marked {
 		// The forwards follow every target before the rules are compared, so
 		// a node whose rules keep failing still forwards to where the landing
 		// is now.
@@ -218,7 +240,7 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 		forwardCode = cmp.Or(f.placed(ctx, forwards), forwardCode)
 		if digest == r.digest {
 			// Same rules: only the members may differ, and they change in place.
-			if err := f.host.load(ctx, r.syncMembers()); err != nil {
+			if err := f.host.loadMembers(ctx, r); err != nil {
 				slog.Warn("firewall members not updated", "code", codeApplyFailed, "error", err.Error())
 				return codeApplyFailed
 			}
@@ -231,6 +253,11 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 	}
 	key := r.failureKey(t.Retry)
 	if t.Mode != modeOff && key == f.state.Failed {
+		// Without a table (someone flushed the rules) the node would stay open
+		// and forward nothing until Cloud changes the target.
+		if !marked && f.putBack(ctx, forwards) {
+			f.placed(ctx, forwards)
+		}
 		return codeUnconfirmed
 	}
 	if code := f.raiseConntrack(ctx); code != "" {
@@ -496,6 +523,31 @@ func (f *Firewall) restore(ctx context.Context) {
 	}
 }
 
+// putBack installs the last confirmed rules with forwards, or only the
+// forwards, where the table is gone. It never probes: Cloud confirmed these
+// rules, and after a reboot the network may not be up yet. It reports false
+// only for a failed install; with nothing to install, no table is right.
+func (f *Firewall) putBack(ctx context.Context, forwards []Forward) bool {
+	previous := off()
+	if f.state.Confirmed != nil {
+		previous = *f.state.Confirmed
+	}
+	if !wantsTable(previous.Mode, forwards) {
+		return true
+	}
+	// The order of every install: the tracking limit, forwarding, the table.
+	if f.raiseConntrack(ctx) != "" {
+		slog.Error("firewall not restored: connection tracking limit not raised", "code", codeConntrackFailed)
+		return false
+	}
+	f.openForwarding(ctx, forwards)
+	if err := f.host.load(ctx, render(previous, f.state.resolved(), f.placement(forwards)).install()); err != nil {
+		slog.Error("firewall not restored", "code", codeApplyFailed, "error", err.Error())
+		return false
+	}
+	return true
+}
+
 // raiseConntrack lifts the tracked-connection limit to what this machine's
 // memory allows, never lowering it; the rules depend on tracking.
 func (f *Firewall) raiseConntrack(ctx context.Context) string {
@@ -571,28 +623,12 @@ func (f *Firewall) start(ctx context.Context) {
 		return
 	}
 	if installed == "" {
-		// The machine restarted: put the confirmed rules back without
-		// probing, since the network may not be up yet.
+		// The machine restarted.
 		if f.state.Candidate != nil {
 			f.state.Candidate = nil
 			_ = f.save()
 		}
-		previous := off()
-		if f.state.Confirmed != nil {
-			previous = *f.state.Confirmed
-		}
-		if !wantsTable(previous.Mode, f.state.Forwards) {
-			return
-		}
-		// The order of every install: the tracking limit, forwarding, the table.
-		if f.raiseConntrack(ctx) != "" {
-			slog.Error("firewall not restored: connection tracking limit not raised", "code", codeConntrackFailed)
-			return
-		}
-		f.openForwarding(ctx, f.state.Forwards)
-		if err := f.host.load(ctx, render(previous, f.state.resolved(), f.placement(f.state.Forwards)).install()); err != nil {
-			slog.Error("firewall not restored", "code", codeApplyFailed, "error", err.Error())
-		}
+		f.putBack(ctx, f.state.Forwards)
 		return
 	}
 	if candidate := f.state.Candidate; candidate != nil {
@@ -631,7 +667,6 @@ func (f *Firewall) start(ctx context.Context) {
 // their new addresses and updates the members in place. The table holds the
 // confirmed target, which is not Cloud's newest while that one failed; the
 // newest one's domains are resolved too, for the status and its next install.
-// A failed update is tried again each round: the next answers may be the same.
 func (f *Firewall) refresh(ctx context.Context) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -642,24 +677,22 @@ func (f *Firewall) refresh(ctx context.Context) {
 		}
 	}
 	slices.Sort(domains)
-	changed, stored := false, false
+	stored := false
 	for _, domain := range slices.Compact(domains) {
-		c, s := f.resolveOne(ctx, domain)
-		changed, stored = changed || c, stored || s
+		stored = f.resolveOne(ctx, domain) || stored
 	}
 	if stored {
 		_ = f.save()
 	}
 	f.followForwards(ctx)
-	if !changed && !f.membersBehind {
-		return
-	}
-	f.membersBehind = false
 	t := f.state.Confirmed
 	if t == nil || t.Mode == modeOff {
 		return
 	}
-	r := render(*t, f.state.resolved(), f.placement(f.state.Forwards))
+	r := render(*t, f.state.resolved(), placement{})
+	if r.syncMembers() == f.host.members {
+		return
+	}
 	installed, err := f.host.installed(ctx)
 	if err == nil {
 		if _, digest, ok := parseMarker(installed); !ok || digest != r.digest {
@@ -667,10 +700,9 @@ func (f *Firewall) refresh(ctx context.Context) {
 			// members as resolved now.
 			return
 		}
-		err = f.host.load(ctx, r.syncMembers())
+		err = f.host.loadMembers(ctx, r)
 	}
 	if err != nil {
-		f.membersBehind = true
 		slog.Warn("firewall members not updated; trying again at the next lookup", "error", err.Error())
 	}
 }
@@ -717,10 +749,10 @@ func (f *Firewall) resolveMissing(ctx context.Context, t Target) {
 	}
 }
 
-// resolveOne records a domain's addresses. It reports whether they changed,
-// and whether the result to store changed: a repeated answer only moves the
-// time of the last answer, once per answerStoreAge.
-func (f *Firewall) resolveOne(ctx context.Context, domain string) (changed, stored bool) {
+// resolveOne records a domain's addresses and reports whether there is
+// something to store: a repeated answer only moves the time of the last
+// answer, once per answerStoreAge.
+func (f *Firewall) resolveOne(ctx context.Context, domain string) bool {
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
 	result, known := f.state.Domains[domain]
@@ -730,10 +762,10 @@ func (f *Firewall) resolveOne(ctx context.Context, domain string) (changed, stor
 	addresses, err := f.resolve(ctx, domain)
 	if err != nil || len(addresses) == 0 {
 		// Keep the last addresses: a failed lookup never widens or empties.
-		changed := !known || !result.Failed
+		stored := !known || !result.Failed
 		result.Failed = true
 		f.state.Domains[domain] = result
-		return changed, changed
+		return stored
 	}
 	texts := make([]string, 0, len(addresses))
 	for _, address := range addresses {
@@ -747,10 +779,10 @@ func (f *Firewall) resolveOne(ctx context.Context, domain string) (changed, stor
 	at := f.now().UTC()
 	same := known && !result.Failed && slices.Equal(result.Addresses, texts)
 	if same && result.ResolvedAt != nil && at.Sub(*result.ResolvedAt) < answerStoreAge {
-		return false, false
+		return false
 	}
 	f.state.Domains[domain] = domainResult{Addresses: texts, ResolvedAt: &at}
-	return !same, true
+	return true
 }
 
 func lookup(ctx context.Context, name string) ([]netip.Addr, error) {

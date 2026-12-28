@@ -177,22 +177,55 @@ func hasService(config map[string]json.RawMessage, service string) bool {
 	return json.Unmarshal(config["api"], &api) == nil && slices.Contains(api.Services, service)
 }
 
-// builtinOutbounds are a configuration's outbounds that are not Cloud's own,
-// in one spelling: in the template only direct and blocked.
-func builtinOutbounds(config map[string]json.RawMessage) []byte {
-	var outbounds []json.RawMessage
-	_ = json.Unmarshal(config["outbounds"], &outbounds)
-	builtin := []json.RawMessage{}
-	for _, o := range outbounds {
-		var tagged struct {
-			Tag string `json:"tag"`
-		}
-		if json.Unmarshal(o, &tagged) != nil || !strings.HasPrefix(tagged.Tag, ownedPrefix) {
-			builtin = append(builtin, o)
+// startedOtherwise says whether the configuration Xray started with differs
+// from the template in what the hot update cannot change: the api service, the
+// default outbound, which is the first one Xray started with, the outbounds
+// that are not Cloud's, and an owned outbound or rule edited in the panel
+// under its tag, which the running tags do not show. The Agent never writes
+// two contents under one tag; a tag on one side only is the hot update's.
+func startedOtherwise(started, template map[string]json.RawMessage) bool {
+	if !hasService(started, routingService) || firstOutbound(started) != firstOutbound(template) {
+		return true
+	}
+	ran, ranOthers := contents(started)
+	want, wantOthers := contents(template)
+	for tag, raw := range ran {
+		if target, found := want[tag]; found && !bytes.Equal(raw, target) {
+			return true
 		}
 	}
-	raw, _ := json.Marshal(builtin)
-	return panel.Canonical(raw)
+	return !slices.EqualFunc(ranOthers, wantOthers, bytes.Equal)
+}
+
+// contents are a configuration's owned outbounds and rules by tag, and its
+// outbounds that are not Cloud's, in one spelling.
+func contents(config map[string]json.RawMessage) (owned map[string][]byte, others [][]byte) {
+	var outbounds []json.RawMessage
+	var routing struct {
+		Rules []json.RawMessage `json:"rules"`
+	}
+	_ = json.Unmarshal(config["outbounds"], &outbounds)
+	_ = json.Unmarshal(config["routing"], &routing)
+	owned = map[string][]byte{}
+	for _, raw := range outbounds {
+		var o struct {
+			Tag string `json:"tag"`
+		}
+		if json.Unmarshal(raw, &o) == nil && strings.HasPrefix(o.Tag, ownedPrefix) {
+			owned[o.Tag] = panel.Canonical(raw)
+		} else {
+			others = append(others, panel.Canonical(raw))
+		}
+	}
+	for _, raw := range routing.Rules {
+		var r struct {
+			RuleTag string `json:"ruleTag"`
+		}
+		if json.Unmarshal(raw, &r) == nil && strings.HasPrefix(r.RuleTag, rulePrefix) {
+			owned[r.RuleTag] = panel.Canonical(raw)
+		}
+	}
+	return owned, others
 }
 
 func firstOutbound(config map[string]json.RawMessage) string {

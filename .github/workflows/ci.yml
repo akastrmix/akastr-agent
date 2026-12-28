@@ -53,6 +53,18 @@ jobs:
           grep -q -- '^--- PASS: TestRulesInARealKernel (' "$RUNNER_TEMP/kernel.log"
           grep -q -- '^--- PASS: TestForwardingInARealKernel (' "$RUNNER_TEMP/kernel.log"
 
+      # Running scripts as nobody needs root, so these tests skip in the first
+      # step; this one fails if they skip anyway.
+      - name: Run IPQuality scripts as nobody
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -c -o "$RUNNER_TEMP/script.test" ./internal/modules/ipqualityrunner/script
+          cd internal/modules/ipqualityrunner/script
+          sudo "$RUNNER_TEMP/script.test" -test.run '^(TestRunScript|TestScriptRunsAsNobody)$' -test.count=1 -test.v | tee "$RUNNER_TEMP/script.log"
+          grep -q -- '^--- PASS: TestRunScript (' "$RUNNER_TEMP/script.log"
+          grep -q -- '^--- PASS: TestScriptRunsAsNobody (' "$RUNNER_TEMP/script.log"
+
       - name: Build and verify release assets
         shell: bash
         run: |
