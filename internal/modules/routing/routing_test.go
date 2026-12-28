@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -34,8 +35,13 @@ type fakeNode struct {
 	live   []string // outbound tags
 	table  []json.RawMessage
 	// steps holds the rule table, by labels, after each change Xray made to it.
-	steps       [][]string
-	refuse      bool // xray -test fails
+	steps     [][]string
+	refuse    bool // xray -test fails
+	noRestart bool // the panel refuses to restart Xray
+	late      bool // Xray is missing after a restart through the panel
+	missing   bool // no Xray to be found
+	// distort is what Xray starts with instead of the template.
+	distort     func(template string) string
 	breakAppend bool // the next append fails at its last rule
 	breakRemove int  // the next removal fails after this many tags
 }
@@ -57,8 +63,12 @@ func (n *fakeNode) event(name string) { n.events = append(n.events, name) }
 // start runs Xray from the template, as the panel does.
 func (n *fakeNode) start() {
 	n.pid++
+	template := n.template
+	if n.distort != nil {
+		template = n.distort(template)
+	}
 	var config map[string]json.RawMessage
-	_ = json.Unmarshal([]byte(n.template), &config)
+	_ = json.Unmarshal([]byte(template), &config)
 	config["inbounds"] = json.RawMessage(`[{"tag":"api","listen":"127.0.0.1","port":62789,"protocol":"tunnel"}]`)
 	n.config = config
 	var outbounds []struct {
@@ -109,7 +119,12 @@ func (n *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(nil)
 	case "/panel/api/server/restartXrayService":
 		n.event("restart")
+		if n.noRestart {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": false})
+			return
+		}
 		n.start()
+		n.missing = n.late
 		reply(nil)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -119,6 +134,9 @@ func (n *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (n *fakeNode) locate() (xrayRun, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.missing {
+		return xrayRun{}, errors.New("no Xray")
+	}
 	return xrayRun{pid: strconv.Itoa(n.pid), api: "127.0.0.1:62789", config: n.config}, nil
 }
 
@@ -623,6 +641,128 @@ func TestRuleEditedWithoutARestartRestartsNothing(t *testing.T) {
 	if events := n.takeEvents(); !slices.Equal(events, []string{"test", "save"}) {
 		t.Fatalf("template edit: %v", events)
 	}
+}
+
+// An owned outbound edited in the panel keeps its tag, and Xray lists its
+// outbounds by tag only: once restarted, it runs the edited one.
+func TestOwnedOutboundEditedUnderItsTag(t *testing.T) {
+	exit := "ak-o-11111111-aaaaaaaa"
+	for name, c := range map[string]struct {
+		restarted bool
+		want      []string
+	}{
+		"and Xray restarted": {true, []string{"test", "save", "restart"}},
+		"without a restart":  {false, []string{"test", "save"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n, m := newFakeNode(t, panelTemplate)
+			raw := target(t, "direct", []string{exit}, Rule{Users: []string{"ak-li"}, Outbound: exit})
+			if code := apply(t, m, raw); code != "" {
+				t.Fatal(code)
+			}
+			n.takeEvents()
+			n.mu.Lock()
+			n.template = editOutbound(n.template)
+			if c.restarted {
+				n.start()
+			}
+			n.mu.Unlock()
+			if code := apply(t, m, raw); code != "" {
+				t.Fatal(code)
+			}
+			if events := n.takeEvents(); !slices.Equal(events, c.want) {
+				t.Fatalf("recovery: %v", events)
+			}
+			saved := n.savedTemplate(t)
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if got, want := panel.Canonical(n.config["outbounds"]), panel.Canonical(saved["outbounds"]); string(got) != string(want) ||
+				strings.Contains(string(got), "shadowsocks-edited") {
+				t.Fatalf("running outbounds %s, saved %s", got, want)
+			}
+		})
+	}
+}
+
+// editOutbound changes an owned outbound of target and keeps its tag.
+func editOutbound(template string) string {
+	return strings.Replace(template, `"protocol":"shadowsocks"`, `"protocol":"shadowsocks-edited"`, 1)
+}
+
+// A restart cuts off every customer of the node: one that leaves Xray with
+// something else than the template is not repeated for the same target.
+func TestARestartThatDidNotHelpIsNotRepeated(t *testing.T) {
+	exit := "ak-o-11111111-aaaaaaaa"
+	first := target(t, "direct", []string{exit}, Rule{Users: []string{"ak-li"}, Outbound: exit})
+	second := target(t, "direct", []string{exit}, Rule{Users: []string{"ak-li"}, Outbound: exit}, ads)
+	for name, distort := range map[string]func(string) string{
+		"an outbound edited under its tag": editOutbound,
+		// Only the running rule table shows this one.
+		"a rule of someone else": func(template string) string {
+			return strings.Replace(template, `"rules":[`, `"rules":[{"type":"field","domain":["geosite:google"],"outboundTag":"direct"},`, 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n, m := newFakeNode(t, panelTemplate)
+			if code := apply(t, m, first); code != "" {
+				t.Fatal(code)
+			}
+			n.takeEvents()
+			someoneRestarts := func() {
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				n.start()
+			}
+			pass := func(step string, raw json.RawMessage, code string, want ...string) {
+				t.Helper()
+				if got := apply(t, m, raw); got != code {
+					t.Fatalf("%s: code %q", step, got)
+				}
+				if events := n.takeEvents(); !slices.Equal(events, want) {
+					t.Fatalf("%s: %v", step, events)
+				}
+			}
+			n.distort = distort
+			someoneRestarts()
+			pass("first pass", first, codeRestartFailed, "restart")
+			pass("next pass", first, codeRestartFailed)
+			someoneRestarts()
+			pass("after another restart", first, codeRestartFailed, "restart")
+			pass("next pass", first, codeRestartFailed)
+			pass("changed target", second, codeRestartFailed, "test", "save", "restart")
+			pass("next pass", second, codeRestartFailed)
+			n.distort = nil
+			someoneRestarts()
+			pass("Xray started with the template", second, "")
+			n.distort = distort
+			someoneRestarts()
+			pass("after a pass that ended well", second, codeRestartFailed, "restart")
+		})
+	}
+}
+
+func TestRestartIsTriedAgainOnlyWhenItCutNobodyOff(t *testing.T) {
+	n, m := newFakeNode(t, panelTemplate)
+	m.wait = 50 * time.Millisecond
+	raw := target(t, "direct", nil, private)
+	pass := func(step string, code string, want ...string) {
+		t.Helper()
+		if got := apply(t, m, raw); got != code {
+			t.Fatalf("%s: code %q", step, got)
+		}
+		if events := n.takeEvents(); !slices.Equal(events, want) {
+			t.Fatalf("%s: %v", step, events)
+		}
+	}
+	n.noRestart = true
+	pass("the panel refuses", codeRestartFailed, "test", "save", "restart")
+	pass("and again", codeRestartFailed, "restart")
+	// The new Xray comes only after the wait, and without the target's rule.
+	n.noRestart, n.late = false, true
+	n.distort = func(template string) string { return strings.Replace(template, `"ruleTag":"ak-r-`, `"ruleTag":"r-`, 1) }
+	pass("no Xray within the wait", codeRestartFailed, "restart")
+	n.missing = false
+	pass("Xray comes late", codeRestartFailed)
 }
 
 func TestEmptyTargetOnlyRemoves(t *testing.T) {
