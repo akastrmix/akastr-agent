@@ -228,7 +228,8 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 	f.resolveMissing(ctx, t)
 	forwards, forwardCode := f.openForwarding(ctx, f.pointed(t.Forwards))
 	r := render(t, f.state.resolved(), f.placement(forwards))
-	if _, digest, marked := parseMarker(installed); marked {
+	_, digest, marked := parseMarker(installed)
+	if marked {
 		// The forwards follow every target before the rules are compared, so
 		// a node whose rules keep failing still forwards to where the landing
 		// is now.
@@ -252,6 +253,11 @@ func (f *Firewall) apply(ctx context.Context, t Target) string {
 	}
 	key := r.failureKey(t.Retry)
 	if t.Mode != modeOff && key == f.state.Failed {
+		// Without a table (someone flushed the rules) the node would stay open
+		// and forward nothing until Cloud changes the target.
+		if !marked && f.putBack(ctx, forwards) {
+			f.placed(ctx, forwards)
+		}
 		return codeUnconfirmed
 	}
 	if code := f.raiseConntrack(ctx); code != "" {
@@ -517,6 +523,31 @@ func (f *Firewall) restore(ctx context.Context) {
 	}
 }
 
+// putBack installs the last confirmed rules with forwards, or only the
+// forwards, where the table is gone. It never probes: Cloud confirmed these
+// rules, and after a reboot the network may not be up yet. It reports whether
+// it installed anything.
+func (f *Firewall) putBack(ctx context.Context, forwards []Forward) bool {
+	previous := off()
+	if f.state.Confirmed != nil {
+		previous = *f.state.Confirmed
+	}
+	if !wantsTable(previous.Mode, forwards) {
+		return false
+	}
+	// The order of every install: the tracking limit, forwarding, the table.
+	if f.raiseConntrack(ctx) != "" {
+		slog.Error("firewall not restored: connection tracking limit not raised", "code", codeConntrackFailed)
+		return false
+	}
+	f.openForwarding(ctx, forwards)
+	if err := f.host.load(ctx, render(previous, f.state.resolved(), f.placement(forwards)).install()); err != nil {
+		slog.Error("firewall not restored", "code", codeApplyFailed, "error", err.Error())
+		return false
+	}
+	return true
+}
+
 // raiseConntrack lifts the tracked-connection limit to what this machine's
 // memory allows, never lowering it; the rules depend on tracking.
 func (f *Firewall) raiseConntrack(ctx context.Context) string {
@@ -592,28 +623,12 @@ func (f *Firewall) start(ctx context.Context) {
 		return
 	}
 	if installed == "" {
-		// The machine restarted: put the confirmed rules back without
-		// probing, since the network may not be up yet.
+		// The machine restarted.
 		if f.state.Candidate != nil {
 			f.state.Candidate = nil
 			_ = f.save()
 		}
-		previous := off()
-		if f.state.Confirmed != nil {
-			previous = *f.state.Confirmed
-		}
-		if !wantsTable(previous.Mode, f.state.Forwards) {
-			return
-		}
-		// The order of every install: the tracking limit, forwarding, the table.
-		if f.raiseConntrack(ctx) != "" {
-			slog.Error("firewall not restored: connection tracking limit not raised", "code", codeConntrackFailed)
-			return
-		}
-		f.openForwarding(ctx, f.state.Forwards)
-		if err := f.host.load(ctx, render(previous, f.state.resolved(), f.placement(f.state.Forwards)).install()); err != nil {
-			slog.Error("firewall not restored", "code", codeApplyFailed, "error", err.Error())
-		}
+		f.putBack(ctx, f.state.Forwards)
 		return
 	}
 	if candidate := f.state.Candidate; candidate != nil {

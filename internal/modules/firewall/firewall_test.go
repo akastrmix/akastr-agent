@@ -239,6 +239,39 @@ func TestFirstTargetThatCutsTheNodeOffLeavesNoTable(t *testing.T) {
 	if code := apply(t, f, target("enforce", 22)); code != codeUnconfirmed || h.table != "" {
 		t.Fatalf("code %q, table %q", code, h.table)
 	}
+	// No confirmed rules and no forwards: the same target finds nothing to put back.
+	loads := len(h.loads)
+	if code := apply(t, f, target("enforce", 22)); code != codeUnconfirmed || len(h.loads) != loads {
+		t.Fatalf("code %q, loaded %q", code, h.loads[loads:])
+	}
+}
+
+// Rules someone flushed come back although Cloud's target is one that failed:
+// otherwise the node would stay open and forward nothing until Cloud changes it.
+func TestFlushedRulesComeBackWhileTheNewestTargetFailed(t *testing.T) {
+	h := &fakeHost{}
+	f := newTestFirewall(t, h, t.TempDir())
+	started(t, f)
+	if code := apply(t, f, forwarding(target("enforce", 22), forward("tcp", 34820, "203.0.113.7"))); code != "" {
+		t.Fatal(code)
+	}
+	calls := 0
+	h.reachable = func() bool { calls++; return calls == 1 }
+	if code := apply(t, f, forwarding(target("enforce", 23), forward("tcp", 34820, "203.0.113.7"))); code != codeUnconfirmed {
+		t.Fatalf("cut-off target code = %q", code)
+	}
+	// The landing moves too; it follows the newest target as ever.
+	for _, landing := range []string{"203.0.113.7", "203.0.113.8"} {
+		h.table = ""
+		probes := h.probes
+		code := apply(t, f, forwarding(target("enforce", 23), forward("tcp", 34820, landing)))
+		if code != codeUnconfirmed || !installedPort(h, 22) || h.probes != probes || !strings.Contains(h.forwards(), landing) {
+			t.Fatalf("code %q, probes %d → %d, forwards %q, table %q", code, probes, h.probes, h.forwards(), h.table)
+		}
+	}
+	if strings.Join(h.forgotten, ",") != "tcp/34820->203.0.113.7:34820" {
+		t.Fatalf("old connections cleaned: %v", h.forgotten)
+	}
 }
 
 func TestUnreachableCloudBeforeTheChangeChangesNothing(t *testing.T) {
