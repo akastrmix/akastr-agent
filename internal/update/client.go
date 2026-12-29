@@ -100,6 +100,15 @@ func (t Target) validate(currentVersion string, currentRevision int64) error {
 	return nil
 }
 
+// checkTransport opens a connection for every check. One kept from a minute ago
+// is dead once the node's IP has changed, yet it would take every check until
+// the kernel gives it up, about 15 minutes later.
+var checkTransport = func() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	return transport
+}()
+
 type Client struct {
 	HTTPClient *http.Client
 	Now        func() time.Time
@@ -143,7 +152,7 @@ func (c Client) Check(ctx context.Context, controlEndpoint string, credentials i
 	httpRequest.Header.Set("User-Agent", "Akastr-Agent/"+version)
 	client := c.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Transport: checkTransport, Timeout: 30 * time.Second}
 	}
 	strict := *client
 	strict.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
