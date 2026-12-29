@@ -265,7 +265,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 
 ## 上报与回执
 
-节点主动告知的事实统一用 `report` 消息，body 必须且只能包含 `report_id`（UUID）、`kind` 与 `data`；Cloud 持久接纳后回 `report.ack`，body 只包含相同 `report_id`。Agent 在收到回执前重发同一上报；重复或过期回执是无副作用的确认。Cloud 对格式正确但无法使用的上报（节点已停用、IPv6 未开启、`changeip.unchanged` 指向主控没有的 command 等）记录日志并照常回执，不断开连接；只有数据库故障等暂时性失败才结束连接，由 Agent 重连重试。新增的上报能力只增加一种 `kind`。Cloud 收到不认识的 kind 会断开连接，节点重连后再发、再被断开，一直连不上：所以先发布认识它的 Cloud，再发布发送它的 Agent（测试版也算），此后 Cloud 不能退回不认识它的版本。当前 kind：
+节点主动告知的事实统一用 `report` 消息，body 必须且只能包含 `report_id`（UUID）、`kind` 与 `data`；Cloud 持久接纳后回 `report.ack`，body 只包含相同 `report_id`。Agent 在收到回执前重发同一上报；重复或过期回执是无副作用的确认。Cloud 对无法使用的上报（节点已停用、IPv6 未开启、`changeip.unchanged` 指向主控没有的 command 等）和读不懂的上报（`data` 格式不对、`kind` 不认识）记录日志并照常回执，不断开连接，这份上报就此作废；同一种上报持续读不懂时，Cloud 告警“节点上报无法读取”。只有数据库故障等暂时性失败才结束连接，由 Agent 重连重试。消息外层（信封与 `report` 的三个字段）不合格式仍会断开。新增的上报能力只增加一种 `kind`；先发布认识它的 Cloud，再发布发送它的 Agent（测试版也算），否则在此之前的这类上报都会作废。当前 kind：
 
 | kind | data |
 |---|---|
