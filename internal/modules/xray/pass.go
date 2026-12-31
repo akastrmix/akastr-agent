@@ -30,6 +30,9 @@ type pass struct {
 	reasons []string
 	// retired is a failure to remove what no key names any more.
 	retired string
+	// waiting are the ports Xray would start on if other programs left them;
+	// none while it runs or cannot start for another reason.
+	waiting []listenPort
 }
 
 func newPass(raw map[string]json.RawMessage) *pass {

@@ -25,8 +25,9 @@ const (
 )
 
 type statusData struct {
-	Mode          string         `json:"mode"`
-	SSHPorts      []int          `json:"ssh_ports"`
+	Mode     string `json:"mode"`
+	SSHPorts []int  `json:"ssh_ports"`
+	// PanelPort stays in the message, always null: no node has a panel now.
 	PanelPort     *int           `json:"panel_port"`
 	Listening     []listening    `json:"listening"`
 	Conntrack     *conntrackUse  `json:"conntrack"`
@@ -74,18 +75,16 @@ type domainStatus struct {
 	Failed     bool       `json:"failed"`
 }
 
-// NewStatus sends firewall.status for f each minute; panelPort is the 3x-ui
-// panel's port when the node runs xui.
-func NewStatus(f *Firewall, panelPort *int) *module.Latest {
-	s := &status{firewall: f, system: newSystem(""), panelPort: panelPort}
+// NewStatus sends firewall.status for f each minute.
+func NewStatus(f *Firewall) *module.Latest {
+	s := &status{firewall: f, system: newSystem("")}
 	return module.NewLatest(KindStatus, statusInterval, s.sample)
 }
 
 // status reads what firewall.status says.
 type status struct {
-	firewall  *Firewall
-	system    *system
-	panelPort *int
+	firewall *Firewall
+	system   *system
 }
 
 func (s *status) sample(ctx context.Context) ([]byte, error) {
@@ -105,7 +104,7 @@ func (s *status) read(ctx context.Context) (statusData, error) {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	data := statusData{
-		Mode: modeOff, SSHPorts: []int{}, PanelPort: s.panelPort, Listening: []listening{},
+		Mode: modeOff, SSHPorts: []int{}, Listening: []listening{},
 		Hits:    hits{Final: []finalHit{}, Ceiling: []ceilingHit{}},
 		Domains: domains, ForeignTables: []string{},
 	}

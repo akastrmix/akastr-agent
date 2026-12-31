@@ -1,52 +1,39 @@
 package software
 
 import (
-	"encoding/json"
 	"os"
-	"reflect"
+	"path/filepath"
 	"testing"
+
+	"github.com/akastrmix/akastr-agent/internal/layout"
 )
 
-// Cloud refuses a report it cannot parse by ending the connection, so every
-// node would reconnect and resend it forever. Cloud tests parse the same
-// fixture.
-func TestReportMatchesThePairedFixture(t *testing.T) {
-	raw, err := os.ReadFile("../../protocol/testdata/agent-protocol-v12.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixtures struct {
-		Golden []struct {
-			Name    string `json:"name"`
-			Message struct {
-				Body struct {
-					Data json.RawMessage `json:"data"`
-				} `json:"body"`
-			} `json:"message"`
-		} `json:"golden"`
-	}
-	if err := json.Unmarshal(raw, &fixtures); err != nil {
-		t.Fatal(err)
-	}
-	panelVersion := "2.9.4"
-	sent, err := json.Marshal(report{UnitCurrent: true, XUI: &versions{
-		Panel: &panelVersion, TestedPanel: "2.9.4", TestedXray: "26.7.28",
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, fixture := range fixtures.Golden {
-		if fixture.Name != "agent-node-software" {
-			continue
+// The owner is told to rerun the install command by this alone. A node with
+// the xray module needs both units; for any other, the Xray one is nothing to
+// ask for.
+func TestUnitsAreCurrent(t *testing.T) {
+	paths := layout.Default()
+	dir := t.TempDir()
+	paths.UnitFile, paths.Xray.UnitFile = filepath.Join(dir, "agent"), filepath.Join(dir, "xray")
+	write := func(path, unit string) {
+		if err := os.WriteFile(path, []byte(unit), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		var want, got any
-		if json.Unmarshal(fixture.Message.Body.Data, &want) != nil || json.Unmarshal(sent, &got) != nil {
-			t.Fatal("unreadable JSON")
-		}
-		if !reflect.DeepEqual(want, got) {
-			t.Fatalf("report %s, fixture %s", sent, fixture.Message.Body.Data)
-		}
-		return
 	}
-	t.Fatal("fixture agent-node-software is missing")
+	check := func(xray, want bool) {
+		t.Helper()
+		if got := read(paths, xray).UnitCurrent; got != want {
+			t.Errorf("with the module %v: current %v, want %v", xray, got, want)
+		}
+	}
+	check(false, false)
+	write(paths.UnitFile, paths.Unit(false))
+	check(false, true)
+	check(true, false)
+	write(paths.UnitFile, paths.Unit(true))
+	check(true, false)
+	write(paths.Xray.UnitFile, paths.Xray.Unit())
+	check(true, true)
+	write(paths.Xray.UnitFile, paths.Xray.Unit()+"\n")
+	check(true, false)
 }

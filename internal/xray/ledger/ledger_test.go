@@ -254,7 +254,7 @@ func TestOpenAtStartTakesItsNewestLine(t *testing.T) {
 	}
 }
 
-// A log that begins late, its panel unread at first, still gives a connection
+// A log that begins late, as when Xray starts after the Agent, still gives a connection
 // open at the start its newest line.
 func TestLateTailTakesItsNewestLine(t *testing.T) {
 	h := newHarness(t)

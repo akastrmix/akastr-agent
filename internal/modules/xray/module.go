@@ -54,11 +54,9 @@ type Module struct {
 	launching sync.Mutex
 
 	mu sync.Mutex
-	// waiting are the ports Xray would start on if other programs left them.
-	waiting []listenPort
-	// reason is why targets are not in effect, as of the last pass.
-	reason string
-	// blackholes are the tags of the outbounds that drop what they are sent.
+	// What the last pass concluded.
+	reason     string
+	waiting    []listenPort
 	blackholes map[string]bool
 }
 
@@ -72,15 +70,16 @@ func New(paths layout.Xray, dir string) *Module {
 		traffic: openTraffic(dir), memory: openMemory(dir), programs: programs, downloads: &downloads{programs: programs, kick: make(chan struct{}, 1)},
 		verifyWait: verifyWait, wake: make(chan struct{}, 1),
 	}
-	m.know(m.stored().document)
+	m.conclude("", nil, m.stored().document)
 	return m
 }
 
-// know takes in the configuration that is running now.
-func (m *Module) know(d document) {
+// conclude takes in how a pass ended: why targets are not in effect, the
+// ports Xray waits for and the configuration that runs now.
+func (m *Module) conclude(reason string, waiting []listenPort, d document) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.blackholes = d.blackholes()
+	m.reason, m.waiting, m.blackholes = reason, waiting, d.blackholes()
 }
 
 // ReopenLog has Xray open its access log again after the file was renamed.
@@ -92,12 +91,6 @@ func (m *Module) Blackholes() map[string]bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.blackholes
-}
-
-func (m *Module) explain(reason string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.reason = reason
 }
 
 // situation is whether Xray only waits for ports, and why targets are not in

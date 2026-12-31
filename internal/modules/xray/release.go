@@ -439,11 +439,15 @@ func (m *Module) replace(ctx context.Context, p *pass, want release, dir string,
 		return false
 	}
 	m.due, m.tested = false, ""
-	err := m.restartWithin(ctx, d, emails)
+	_, err := m.restart(ctx, d, emails)
 	if err == nil {
 		slog.Info("Xray replaced", "release", want.String())
 		// Settings only the new release takes need not wait for the next pass.
 		m.signal()
+		return true
+	}
+	if ctx.Err() != nil {
+		// Not this release's fault. Whether it starts, the next Agent sees.
 		return true
 	}
 	before, _ := releaseIn(previous)
@@ -458,19 +462,10 @@ func (m *Module) replace(ctx context.Context, p *pass, want release, dir string,
 	}
 	p.fail(key, codeRolledBack, reason)
 	if err = m.programs.activate(previous); err == nil {
-		err = m.restartWithin(ctx, d, emails)
+		_, err = m.restart(ctx, d, emails)
 	}
 	if err != nil {
 		p.fail(p.keys, codeRestartFailed, "换回的 Xray 没有恢复正常："+err.Error())
 	}
 	return true
-}
-
-// restartWithin restarts Xray to the end, even when the Agent is asked to
-// stop meanwhile.
-func (m *Module) restartWithin(ctx context.Context, d document, emails map[string]bool) error {
-	limited, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartLimit)
-	defer cancel()
-	_, err := m.restart(limited, d, emails)
-	return err
 }

@@ -14,12 +14,10 @@ Debian 12/13 amd64 节点的唯一推荐入口，是 AkastrCloud 后台生成的
 |---|---|---|
 | `ip_watch` | 定时观测公网 IPv4 与可选 IPv6 并主动上报 | 无（ChangeIP 启用时强制锁定开启） |
 | `changeip` | 调用 HTTP `POST`（仅 `200` 为明确触发）或固定无参本机程序触发换 IP | 需要 `ip_watch` |
-| `socks5` | 公布已有 SOCKS5 代理端口与登录供主控派发 IPQuality（使用观测到的公网 IPv4） | Agent 不运行代理 |
 | `ipquality_runner` | 执行固定 commit 与 SHA-256 的官方 IPQuality 脚本（单并发，凭据随任务下发不落盘） | 见 [IPQuality Runner](docs/INSTALLATION.md#ipquality-runner) |
-| `xui` | 按目标管理本机 3x-ui 的 `ak-` 受管客户端，每分钟上报入站、流量、直传状态与 TCP 连接数，每 10 分钟上报一份含私钥的面板备份 | 3x-ui 与 Xray 版本固定，见 [PROTOCOL.md](docs/PROTOCOL.md#xui) |
-| `rate_limit` | 按连接账本在默认路由网卡 `clsact egress` 用 `flower` + `police` 限制下载速率 | 需要 `xui` 与 Xray 访问日志 |
-| `connection_records` | 把受管客户端访问日志与连接关闭时的内核字节/请求数分批上报供审计 | 需要 `xui` 与 Xray 访问日志 |
-| `routing` | 接管 3x-ui 的 Xray 模板路由与出站、热更新运行中的 Xray 并每 5 分钟测试受管出站 | 需要 `xui` |
+| `xray` | 按目标运行本机的官方 Xray：入站、账号、出站与规则、IPv6 转发和版本；每分钟上报状态、流量计数与 TCP 连接数，每 5 分钟上报出站是否通，应要求回答最近的运行日志 | 独立的 `akastr-xray.service`，见 [架构说明](docs/ARCHITECTURE.md#9-xray) |
+| `rate_limit` | 按连接账本在默认路由网卡 `clsact egress` 用 `flower` + `police` 限制下载速率 | 需要 `xray` |
+| `connection_records` | 把账号的访问日志与连接关闭时的内核字节/请求数分批上报供审计 | 需要 `xray` |
 | `diagnostics` | 默认关闭；在一次性只读 systemd 沙盒内运行主控转来的 bash 诊断脚本 | 仅在主控开启 AI 授权时执行 |
 | `firewall` | 用 `inet akastr_firewall` 筛选本机入站并做端口转发，改表前后端到端探测并保留或回退 | 仅开启转发时按 `boot_id` 开 IPv4 转发 |
 | `metrics` | 每分钟只读 `/proc`、`/sys` 与网卡硬件统计上报机器状态与累计流量计数 | 无 |
@@ -71,8 +69,16 @@ scripts/                Go 验证、IPQuality 源校验、构建与安装模板
 scripts/build-release.sh vX.Y.Z /path/to/new-output-directory   # 仅输出 akastr-agent-linux-amd64 与 install.sh
 ```
 
+改 `internal/modules/xray` 时在本机跑联调测试（需 root；在独立的网络空间里运行，不碰本机的网络和别的 Xray）：
+
+```bash
+scripts/fetch-xray.sh /path/to/xray
+go test -c -o /path/to/xray.test ./internal/modules/xray
+AKASTR_XRAY=/path/to/xray/new AKASTR_XRAY_OTHER=/path/to/xray/old unshare -n /path/to/xray.test -test.run '^TestReal'
+```
+
 `build-release.sh` 的输出目录必须尚不存在；项目不发布 ARM binary、独立 `.sha256` 或额外维护脚本。
 
-安装与更新逻辑都在 Go 内（`internal/install`、`internal/update`）并用模拟主控验证，`install.sh` 只负责下载校验并移交程序；`--status` 与 `--uninstall` 同样由该模板资产承载。每次 `push main` 或 PR 由 GitHub Actions 自动运行 `./scripts/verify-go.sh`、对 `scripts/*.sh` 逐个执行 `sh -n`、`scripts/verify-ipquality-source.sh`、防火墙真实内核测试（本地需 root、nft 与相应内核模块，否则跳过）、以 `nobody` 运行脚本的 IPQuality 测试（本地需 root，否则跳过）、构建校验及 Debian 12/13 容器依赖检查。
+安装与更新逻辑都在 Go 内（`internal/install`、`internal/update`）并用模拟主控验证，`install.sh` 只负责下载校验并移交程序；`--status` 与 `--uninstall` 同样由该模板资产承载。每次 `push main` 或 PR 由 GitHub Actions 自动运行 `./scripts/verify-go.sh`、对 `scripts/*.sh` 逐个执行 `sh -n`、`scripts/verify-ipquality-source.sh`、防火墙真实内核测试（本地需 root、nft 与相应内核模块，否则跳过）、以 `nobody` 运行脚本的 IPQuality 测试（本地需 root，否则跳过）、官方 Xray 与真实客户端的联调测试、构建校验及 Debian 12/13 容器依赖检查。
 
 正式发布统一从 AkastrCloud 的同步发布入口执行，范围、顺序、CI 验真与重跑规则见 [Cloud Agent 发布指南](https://github.com/akastrmix/AkastrCloud/blob/main/docs/UPDATE_GUIDE.md#7-agent-发布)，不在本仓库手工打标签。

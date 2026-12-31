@@ -21,6 +21,8 @@ const (
 	leftoverRetry = 30 * time.Second
 	// lastCountTimeout keeps an Xray that does not answer from holding up a stop.
 	lastCountTimeout = 5 * time.Second
+	// stoppedRetry is when a command ended along with the Agent is run again.
+	stoppedRetry = 200 * time.Millisecond
 )
 
 var (
@@ -40,9 +42,9 @@ func (m *Module) signal() {
 }
 
 // Run downloads the releases that passes ask for and watches the ports they
-// found taken while no Xray runs, such as those of an x-ui the owner is about
-// to stop. When the Agent stops it counts once more: a machine shutting down
-// stops Xray next.
+// found taken while no Xray runs, by a proxy the owner is about to stop, say.
+// When the Agent stops it counts once more: a machine shutting down stops Xray
+// next.
 func (m *Module) Run(ctx context.Context) error {
 	var fetching sync.WaitGroup
 	defer fetching.Wait()
@@ -67,19 +69,23 @@ func (m *Module) Run(ctx context.Context) error {
 func (m *Module) countOnceMore(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, lastCountTimeout)
 	defer cancel()
-	if err := m.traffic.collect(ctx, m.read); err != nil && !errors.Is(err, errNotRunning) {
-		slog.Warn("the last traffic is not counted", "error", err.Error())
+	for {
+		err := m.traffic.collect(ctx, m.read)
+		if err == nil || errors.Is(err, errNotRunning) {
+			return
+		}
+		// systemd stops the Agent with every command it runs at that moment,
+		// the first of these included.
+		select {
+		case <-time.After(stoppedRetry):
+		case <-ctx.Done():
+			slog.Warn("the last traffic is not counted", "error", err.Error())
+			return
+		}
 	}
 }
 
-// wait sets the ports Xray is ready to start on once they are free; none
-// while it runs or cannot start for another reason.
-func (m *Module) wait(ports []listenPort) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.waiting = ports
-}
-
+// portsFree reports whether Xray waited for ports and can have them now.
 func (m *Module) portsFree() bool {
 	m.mu.Lock()
 	waiting := m.waiting

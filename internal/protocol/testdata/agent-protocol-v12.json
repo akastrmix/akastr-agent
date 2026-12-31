@@ -241,39 +241,51 @@
           "report_id": "123e4567-e89b-42d3-a456-426614174191",
           "kind": "node.software",
           "data": {
-            "unit_current": true,
-            "xui": {
-              "panel": "2.9.4",
-              "xray": null,
-              "tested_panel": "2.9.4",
-              "tested_xray": "26.7.28"
-            }
+            "unit_current": true
           }
         }
       }
     },
     {
-      "name": "cloud-xui-state-put",
+      "name": "cloud-xray-inbound-reality",
       "direction": "cloud_to_agent",
       "message": {
         "protocol": "2026-11-01.v12",
-        "message_id": "123e4567-e89b-42d3-a456-426614174201",
+        "message_id": "123e4567-e89b-42d3-a456-426614174301",
         "type": "state.put",
-        "sent_at": "2026-10-07T00:00:00.000Z",
+        "sent_at": "2026-12-31T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "3",
+          "module": "xray",
+          "key": "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
           "version": 7,
           "state": {
-            "clients": [
+            "kind": "vless_reality",
+            "port": 443,
+            "enabled": true,
+            "settings": {
+              "target": "www.example.com:443",
+              "server_names": [
+                "www.example.com"
+              ],
+              "short_ids": [
+                "6ba85179e30d4fc2"
+              ],
+              "private_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+            },
+            "users": [
               {
                 "email": "ak-3f9a2c7b1d04",
                 "credential": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
                 "flow": "xtls-rprx-vision",
-                "enable": true,
-                "total_bytes": 214748364800,
-                "reset_seq": 3,
-                "comment": "alice \u00b7 \u6807\u51c6\u6708\u4ed8 #12"
+                "enabled": true,
+                "reverse_tag": null
+              },
+              {
+                "email": "ak-t4c1d2e3f405",
+                "credential": "2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+                "flow": "",
+                "enabled": true,
+                "reverse_tag": "ak-t-cmcc"
               }
             ]
           }
@@ -281,18 +293,200 @@
       }
     },
     {
-      "name": "cloud-xui-state-keys",
+      "name": "cloud-xray-inbound-ss2022",
       "direction": "cloud_to_agent",
       "message": {
         "protocol": "2026-11-01.v12",
-        "message_id": "123e4567-e89b-42d3-a456-426614174202",
-        "type": "state.keys",
-        "sent_at": "2026-10-07T00:00:00.000Z",
+        "message_id": "123e4567-e89b-42d3-a456-426614174302",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
         "body": {
-          "module": "xui",
+          "module": "xray",
+          "key": "inbound.1b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+          "version": 3,
+          "state": {
+            "kind": "ss2022",
+            "port": 8443,
+            "enabled": true,
+            "settings": {
+              "method": "2022-blake3-aes-256-gcm",
+              "password": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+              "network": "tcp,udp"
+            },
+            "users": [
+              {
+                "email": "ak-r5b6c7d8e9f0",
+                "credential": "HwECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                "flow": "",
+                "enabled": false,
+                "reverse_tag": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-inbound-mixed",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174303",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
+          "key": "inbound.2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+          "version": 1,
+          "state": {
+            "kind": "mixed",
+            "port": 1080,
+            "enabled": true,
+            "settings": {
+              "username": "check",
+              "password": "synthetic-password"
+            },
+            "users": []
+          }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-inbound-retiring",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174304",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
+          "key": "inbound.1b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+          "version": 4,
+          "state": {}
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-routing",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174305",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
+          "key": "routing",
+          "version": 2,
+          "state": {
+            "default_outbound": "direct",
+            "outbounds": [
+              {
+                "tag": "ak-o-1a2b3c4d-5e6f7a8b",
+                "config": {
+                  "protocol": "shadowsocks",
+                  "settings": {
+                    "address": "8.8.4.4",
+                    "port": 8443,
+                    "method": "2022-blake3-aes-256-gcm",
+                    "password": "synthetic"
+                  }
+                }
+              }
+            ],
+            "rules": [
+              {
+                "inbounds": [
+                  "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10"
+                ],
+                "domains": [
+                  "geosite:category-ads-all"
+                ],
+                "outbound": "blocked"
+              },
+              {
+                "users": [
+                  "ak-3f9a2c7b1d04"
+                ],
+                "ports": "443",
+                "networks": "tcp",
+                "outbound": "ak-o-1a2b3c4d-5e6f7a8b"
+              },
+              {
+                "ips": [
+                  "geoip:cn"
+                ],
+                "outbound": "ak-t-cmcc"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-forwards",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174306",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
+          "key": "forwards",
+          "version": 1,
+          "state": {
+            "forwards": [
+              {
+                "protocol": "tcp",
+                "port": 7001,
+                "to": "2606:4700:4700::1111",
+                "to_port": 443
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-release",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174307",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
+          "key": "release",
+          "version": 5,
+          "state": {
+            "xray_version": "26.12.31",
+            "xray_sha256": "0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd",
+            "geodata_version": "202612302203",
+            "geoip_sha256": "ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc",
+            "geosite_sha256": "e54bde4aa4815a0c31c1ce3d56b2c7a4d92bc91fe11156c61d99b644db9f6322",
+            "restart_seq": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-state-keys",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174308",
+        "type": "state.keys",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
           "keys": [
-            "3",
-            "5"
+            "release",
+            "routing",
+            "forwards",
+            "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10"
           ]
         }
       }
@@ -302,12 +496,12 @@
       "direction": "agent_to_cloud",
       "message": {
         "protocol": "2026-11-01.v12",
-        "message_id": "123e4567-e89b-42d3-a456-426614174203",
+        "message_id": "123e4567-e89b-42d3-a456-426614174309",
         "type": "state.status",
-        "sent_at": "2026-10-07T00:00:00.000Z",
+        "sent_at": "2026-12-31T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "3",
+          "module": "xray",
+          "key": "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
           "version": 7,
           "error_code": ""
         }
@@ -318,81 +512,41 @@
       "direction": "agent_to_cloud",
       "message": {
         "protocol": "2026-11-01.v12",
-        "message_id": "123e4567-e89b-42d3-a456-426614174204",
+        "message_id": "123e4567-e89b-42d3-a456-426614174310",
         "type": "state.status",
-        "sent_at": "2026-10-07T00:00:00.000Z",
+        "sent_at": "2026-12-31T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "5",
+          "module": "xray",
+          "key": "routing",
           "version": 2,
-          "error_code": "xui_inbound_missing"
+          "error_code": "xray_config_rejected"
         }
       }
     },
     {
-      "name": "agent-xui-snapshot",
+      "name": "agent-xray-status",
       "direction": "agent_to_cloud",
       "message": {
         "protocol": "2026-11-01.v12",
-        "message_id": "123e4567-e89b-42d3-a456-426614174205",
+        "message_id": "123e4567-e89b-42d3-a456-426614174311",
         "type": "report",
-        "sent_at": "2026-10-07T00:00:00.000Z",
+        "sent_at": "2026-12-31T00:00:00.000Z",
         "body": {
-          "report_id": "123e4567-e89b-42d3-a456-426614174206",
-          "kind": "xui.snapshot",
+          "report_id": "123e4567-e89b-42d3-a456-426614174231",
+          "kind": "xray.status",
           "data": {
-            "inbounds": [
-              {
-                "id": 3,
-                "remark": "hk-reality",
-                "protocol": "vless",
-                "listen": "",
-                "port": 443,
-                "enable": true,
-                "settings": {
-                  "encryption": "none"
-                },
-                "stream_settings": {
-                  "network": "tcp",
-                  "security": "reality",
-                  "realitySettings": {
-                    "serverNames": [
-                      "www.example.com"
-                    ],
-                    "shortIds": [
-                      "6ba85179e30d4fc2"
-                    ],
-                    "settings": {
-                      "publicKey": "SyntheticPublicKeyAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                      "fingerprint": "chrome",
-                      "spiderX": "/"
-                    }
-                  }
-                }
-              },
-              {
-                "id": 5,
-                "remark": "wg",
-                "protocol": "wireguard",
-                "listen": "",
-                "port": 51820,
-                "enable": true,
-                "settings": {},
-                "stream_settings": {
-                  "network": null,
-                  "security": null
-                }
-              }
-            ],
+            "state": "running",
+            "reason": null,
+            "started_at": "2026-12-31T00:00:00.12Z",
+            "version": "26.12.31",
             "traffic": [
               {
                 "email": "ak-3f9a2c7b1d04",
+                "counter_id": "123e4567-e89b-42d3-a456-426614174232",
                 "up": 1024,
-                "down": 4096,
-                "reset_seq": 3
+                "down": 4096
               }
             ],
-            "splice": "off",
             "connections": {
               "error_code": null,
               "clients": [
@@ -407,6 +561,92 @@
       }
     },
     {
+      "name": "agent-xray-status-waiting",
+      "direction": "agent_to_cloud",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174312",
+        "type": "report",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "report_id": "123e4567-e89b-42d3-a456-426614174233",
+          "kind": "xray.status",
+          "data": {
+            "state": "waiting",
+            "reason": "端口被别的程序占用：TCP 443（nginx）",
+            "started_at": null,
+            "version": null,
+            "traffic": [],
+            "connections": {
+              "error_code": "xray_log_unavailable",
+              "clients": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "agent-xray-outbound-health",
+      "direction": "agent_to_cloud",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174313",
+        "type": "report",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "report_id": "123e4567-e89b-42d3-a456-426614174234",
+          "kind": "xray.outbound_health",
+          "data": {
+            "outbounds": [
+              {
+                "tag": "ak-o-1a2b3c4d-5e6f7a8b",
+                "up": true,
+                "delay_ms": 87
+              },
+              {
+                "tag": "ak-o-2b3c4d5e-6f7a8b9c",
+                "up": null,
+                "delay_ms": null
+              },
+              {
+                "tag": "ak-t-cmcc",
+                "up": false,
+                "delay_ms": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-log",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174314",
+        "type": "xray.log",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "request_id": "123e4567-e89b-42d3-a456-426614174235"
+        }
+      }
+    },
+    {
+      "name": "agent-xray-log-result",
+      "direction": "agent_to_cloud",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174315",
+        "type": "xray.log.result",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "request_id": "123e4567-e89b-42d3-a456-426614174235",
+          "error_code": "",
+          "text": "2026/12/31 08:00:00.000000 [Warning] core: Xray 26.12.31 started\n"
+        }
+      }
+    },
+    {
       "name": "cloud-diagnostics-run",
       "direction": "cloud_to_agent",
       "message": {
@@ -416,7 +656,7 @@
         "sent_at": "2026-08-18T00:00:20.000Z",
         "body": {
           "request_id": "123e4567-e89b-42d3-a456-426614174214",
-          "script": "ss -tn state established | wc -l\njournalctl -u x-ui.service -n 20 --no-pager"
+          "script": "ss -tn state established | wc -l\njournalctl -u akastr-xray.service -n 20 --no-pager"
         }
       }
     },
@@ -670,19 +910,37 @@
         "type": "state.put",
         "sent_at": "2026-10-07T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "3",
+          "module": "xray",
+          "key": "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
           "version": 0,
           "state": {
-            "clients": [
+            "kind": "vless_reality",
+            "port": 443,
+            "enabled": true,
+            "settings": {
+              "target": "www.example.com:443",
+              "server_names": [
+                "www.example.com"
+              ],
+              "short_ids": [
+                "6ba85179e30d4fc2"
+              ],
+              "private_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+            },
+            "users": [
               {
                 "email": "ak-3f9a2c7b1d04",
                 "credential": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
                 "flow": "xtls-rprx-vision",
-                "enable": true,
-                "total_bytes": 214748364800,
-                "reset_seq": 3,
-                "comment": "alice \u00b7 \u6807\u51c6\u6708\u4ed8 #12"
+                "enabled": true,
+                "reverse_tag": null
+              },
+              {
+                "email": "ak-t4c1d2e3f405",
+                "credential": "2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+                "flow": "",
+                "enabled": true,
+                "reverse_tag": "ak-t-cmcc"
               }
             ]
           }
@@ -698,8 +956,8 @@
         "type": "state.put",
         "sent_at": "2026-10-07T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "3",
+          "module": "xray",
+          "key": "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
           "version": 1,
           "state": []
         }
@@ -714,19 +972,37 @@
         "type": "state.put",
         "sent_at": "2026-10-07T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "3/../4",
+          "module": "xray",
+          "key": "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10/..",
           "version": 1,
           "state": {
-            "clients": [
+            "kind": "vless_reality",
+            "port": 443,
+            "enabled": true,
+            "settings": {
+              "target": "www.example.com:443",
+              "server_names": [
+                "www.example.com"
+              ],
+              "short_ids": [
+                "6ba85179e30d4fc2"
+              ],
+              "private_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+            },
+            "users": [
               {
                 "email": "ak-3f9a2c7b1d04",
                 "credential": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
                 "flow": "xtls-rprx-vision",
-                "enable": true,
-                "total_bytes": 214748364800,
-                "reset_seq": 3,
-                "comment": "alice \u00b7 \u6807\u51c6\u6708\u4ed8 #12"
+                "enabled": true,
+                "reverse_tag": null
+              },
+              {
+                "email": "ak-t4c1d2e3f405",
+                "credential": "2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+                "flow": "",
+                "enabled": true,
+                "reverse_tag": "ak-t-cmcc"
               }
             ]
           }
@@ -742,16 +1018,16 @@
         "type": "state.keys",
         "sent_at": "2026-10-07T00:00:00.000Z",
         "body": {
-          "module": "xui",
+          "module": "xray",
           "keys": [
-            "3",
-            "3"
+            "routing",
+            "routing"
           ]
         }
       }
     },
     {
-      "name": "cloud-xui-target-unowned-email",
+      "name": "cloud-xray-account-unowned-email",
       "direction": "cloud_to_agent",
       "message": {
         "protocol": "2026-11-01.v12",
@@ -759,22 +1035,95 @@
         "type": "state.put",
         "sent_at": "2026-10-07T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "3",
+          "module": "xray",
+          "key": "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
           "version": 1,
           "state": {
-            "clients": [
+            "kind": "vless_reality",
+            "port": 443,
+            "enabled": true,
+            "settings": {
+              "target": "www.example.com:443",
+              "server_names": [
+                "www.example.com"
+              ],
+              "short_ids": [
+                "6ba85179e30d4fc2"
+              ],
+              "private_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+            },
+            "users": [
               {
                 "email": "admin",
                 "credential": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
                 "flow": "xtls-rprx-vision",
-                "enable": true,
-                "total_bytes": 214748364800,
-                "reset_seq": 3,
-                "comment": "alice \u00b7 \u6807\u51c6\u6708\u4ed8 #12"
+                "enabled": true,
+                "reverse_tag": null
+              },
+              {
+                "email": "ak-t4c1d2e3f405",
+                "credential": "2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+                "flow": "",
+                "enabled": true,
+                "reverse_tag": "ak-t-cmcc"
               }
             ]
           }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-forward-to-a-name",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174316",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
+          "key": "forwards",
+          "version": 1,
+          "state": {
+            "forwards": [
+              {
+                "protocol": "tcp",
+                "port": 7001,
+                "to": "example.com",
+                "to_port": 443
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-routing-empty",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174317",
+        "type": "state.put",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "module": "xray",
+          "key": "routing",
+          "version": 1,
+          "state": {}
+        }
+      }
+    },
+    {
+      "name": "cloud-xray-log-extra-field",
+      "direction": "cloud_to_agent",
+      "message": {
+        "protocol": "2026-11-01.v12",
+        "message_id": "123e4567-e89b-42d3-a456-426614174318",
+        "type": "xray.log",
+        "sent_at": "2026-12-31T00:00:00.000Z",
+        "body": {
+          "request_id": "123e4567-e89b-42d3-a456-426614174235",
+          "lines": 50
         }
       }
     },
@@ -787,8 +1136,8 @@
         "type": "state.status",
         "sent_at": "2026-10-07T00:00:00.000Z",
         "body": {
-          "module": "xui",
-          "key": "3",
+          "module": "xray",
+          "key": "inbound.0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
           "version": 7,
           "error_code": "",
           "detail": "x"

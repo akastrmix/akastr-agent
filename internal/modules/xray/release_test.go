@@ -341,3 +341,52 @@ func TestDownloadsFollowTheLastTarget(t *testing.T) {
 		t.Fatalf("now %s", n.version())
 	}
 }
+
+// held is a node where systemd keeps Xray's jobs waiting, as it does while it
+// stops the Agent.
+type held struct {
+	*node
+	asked chan struct{}
+}
+
+func (h held) stop(ctx context.Context) error {
+	close(h.asked)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (h held) start(ctx context.Context) error {
+	h.log = append(h.log, "start")
+	return ctx.Err()
+}
+
+// The Agent may be stopped at the very moment it replaces Xray. Waiting on
+// would hold up systemd for half a minute with every customer cut off; and a
+// release is not to blame for that.
+func TestStoppingAgentLeavesXrayStarting(t *testing.T) {
+	n := newNode(t)
+	n.expect(twoInbounds)
+	s := n.mirror()
+	given := with(twoInbounds, keyRelease, s.publish(t, "26.12.31", "202612302203", "sites", 0))
+	n.apply(given)
+	n.download()
+	n.changes()
+	h := held{n, make(chan struct{})}
+	n.m.host = h
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-h.asked; cancel() }()
+	started := time.Now()
+	_, _ = n.m.Apply(ctx, raws(given))
+	if time.Since(started) > 5*time.Second || n.changes() != "start" {
+		t.Fatalf("after %v did %q", time.Since(started), n.log)
+	}
+	if n.m.memory.Failed != nil {
+		t.Fatalf("remembered as failed: %+v", n.m.memory.Failed)
+	}
+	// One stopped earlier still does not begin.
+	n.m.host = held{n, make(chan struct{})}
+	n.m.due = true
+	if _, _ = n.m.Apply(ctx, raws(twoInbounds)); n.changes() != "" {
+		t.Fatalf("began to restart Xray: %q", n.log)
+	}
+}

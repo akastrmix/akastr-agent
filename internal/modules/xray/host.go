@@ -24,6 +24,8 @@ const (
 	// ticksPerSecond is how the kernel counts a process's start time towards
 	// user space, whatever its own clock.
 	ticksPerSecond = 100
+	stopPoll       = 50 * time.Millisecond
+	manageTimeout  = 10 * time.Second
 )
 
 // process is one run of Xray.
@@ -43,10 +45,14 @@ type host interface {
 	// installed reports whether the installer has set the service up and this
 	// process may write what the service reads.
 	installed() bool
-	// process is the running Xray, nil when none runs.
+	// process is the running Xray, nil when none runs; an error when that
+	// cannot be told.
 	process(ctx context.Context) (*process, error)
-	// start also has the service come up with the machine from now on.
+	// start asks for Xray to run, now and whenever the machine comes up. It
+	// does not wait, and takes back a stop still under way.
 	start(ctx context.Context) error
+	// stop returns once no Xray runs any more, or with an error when ctx ends
+	// before that.
 	stop(ctx context.Context) error
 	// ports tells which of the wanted ports the process holds, and which
 	// another program does, by its name.
@@ -76,25 +82,35 @@ func (s service) installed() bool {
 }
 
 func (s service) process(ctx context.Context) (*process, error) {
-	out, err := exec.CommandContext(ctx, systemctl, "show", unitName, "--property=ActiveState", "--property=MainPID").Output()
-	if err != nil {
-		return nil, fmt.Errorf("systemctl show: %w", err)
-	}
-	fields := map[string]string{}
-	for line := range strings.Lines(string(out)) {
-		name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
-		fields[name] = value
-	}
-	pid, err := strconv.Atoi(fields["MainPID"])
-	if err != nil || pid == 0 || fields["ActiveState"] != "active" {
-		return nil, nil
+	state, pid, err := s.show(ctx)
+	if err != nil || pid == 0 || state != "active" {
+		return nil, err
 	}
 	p, err := readProcess(s.proc, pid)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		// It ended since systemd was asked.
 		return nil, nil
 	}
-	return p, nil
+	// Any other error must not read as no Xray running: that one would be
+	// started over.
+	return p, err
+}
+
+func (s service) show(ctx context.Context) (state string, pid int, err error) {
+	out, err := exec.CommandContext(ctx, systemctl, "show", unitName, "--property=ActiveState", "--property=MainPID").Output()
+	if err != nil {
+		return "", 0, fmt.Errorf("systemctl show: %w", err)
+	}
+	for line := range strings.Lines(string(out)) {
+		name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch name {
+		case "ActiveState":
+			state = value
+		case "MainPID":
+			pid, _ = strconv.Atoi(value)
+		}
+	}
+	return state, pid, nil
 }
 
 func readProcess(proc string, pid int) (*process, error) {
@@ -138,20 +154,52 @@ func readProcess(proc string, pid int) (*process, error) {
 	}, nil
 }
 
+// The service is ordered before the Agent's, so while systemd stops the Agent
+// it keeps every job of this one waiting. Waiting for a job here in turn would
+// hold both up until systemd kills the Agent, with Xray stopped all that time:
+// jobs are only asked for, and their outcome looked at.
+
 func (s service) start(ctx context.Context) error {
 	if err := manage(ctx, "enable"); err != nil {
 		return err
 	}
-	return manage(ctx, "start")
+	return manage(ctx, "--no-block", "start")
 }
 
-func (s service) stop(ctx context.Context) error { return manage(ctx, "stop") }
-
-func manage(ctx context.Context, verb string) error {
-	if out, err := exec.CommandContext(ctx, systemctl, verb, unitName).CombinedOutput(); err != nil {
-		return fmt.Errorf("systemctl %s: %w: %s", verb, err, strings.TrimSpace(string(out)))
+func (s service) stop(ctx context.Context) error {
+	if err := manage(context.WithoutCancel(ctx), "--no-block", "stop"); err != nil {
+		return err
 	}
-	return nil
+	for {
+		state, _, err := s.show(ctx)
+		if err == nil && (state == "inactive" || state == "failed") {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(stopPoll):
+		}
+	}
+}
+
+// manage runs one systemctl command to its end. When the Agent is stopped,
+// systemd ends the commands it runs at that moment as well; a second try gets
+// through, so an Xray just stopped for a restart is not left that way.
+func manage(ctx context.Context, command ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, manageTimeout)
+	defer cancel()
+	for retried := false; ; retried = true {
+		out, err := exec.CommandContext(ctx, systemctl, append(command, unitName)...).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		var exit *exec.ExitError
+		if retried || ctx.Err() != nil || !errors.As(err, &exit) || exit.Exited() {
+			return fmt.Errorf("systemctl %s: %w: %s", strings.Join(command, " "), err, strings.TrimSpace(string(out)))
+		}
+		time.Sleep(stoppedRetry)
+	}
 }
 
 func (s service) ports(pid int, wanted []listenPort) (held map[listenPort]bool, taken map[listenPort]string, err error) {

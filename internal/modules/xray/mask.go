@@ -24,6 +24,9 @@ const hidden = "***"
 // mask hides in text every password, key and account credential: those of the
 // configurations given, and whatever looks like one.
 func mask(text string, documents ...document) string {
+	if text == "" {
+		return ""
+	}
 	secrets := map[string]bool{}
 	for _, d := range documents {
 		var value any

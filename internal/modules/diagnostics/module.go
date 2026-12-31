@@ -2,9 +2,9 @@
 // throwaway systemd sandbox that can read the node but change nothing: the
 // file system is read-only and temporary files go to memory, the script
 // runs as a transient user whose only privilege is reading every file but the
-// node's identity, it can write neither to the journal nor to local ports (the
-// 3x-ui Xray API needs no password), and the unit with every process it
-// started is gone when the script ends. The answer is sent once and never
+// node's identity and Xray's configuration, it can write neither to the
+// journal nor to local ports (some services there ask for no password), and
+// the unit with every process it started is gone when the script ends. The answer is sent once and never
 // stored; logs name the script, never its output (Cloud ADR 0102).
 //
 // Units outside this process: one per running script, named unitPrefix plus

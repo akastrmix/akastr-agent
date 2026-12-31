@@ -1,6 +1,8 @@
 package xray
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -227,8 +229,8 @@ func TestMaskHidesCredentials(t *testing.T) {
 	}
 }
 
-// On the night x-ui is stopped, Xray is ready beforehand, touches nothing of
-// it, and takes over within seconds of the last port coming free.
+// While another program still holds the ports, Xray is ready beforehand,
+// touches nothing of it, and takes over within seconds of the last port coming free.
 func TestStartWaitsForTheLastPort(t *testing.T) {
 	n := newNode(t)
 	n.taken[listenPort{"tcp", 443}], n.taken[listenPort{"udp", 8443}] = "xray-linux-amd64", "xray-linux-amd64"
@@ -255,5 +257,25 @@ func TestStartWaitsForTheLastPort(t *testing.T) {
 	n.apply(with(twoInbounds, inB, ssTarget("9000", "tcp", carolS)))
 	if n.m.waiting != nil {
 		t.Fatal("waiting while Xray runs")
+	}
+}
+
+// lost is a node that cannot tell whether its Xray runs.
+type lost struct{ *node }
+
+func (lost) process(context.Context) (*process, error) { return nil, errors.New("permission denied") }
+
+// Not knowing whether Xray runs is no reason to start it: it may be serving
+// everyone.
+func TestUnreadableProcessIsLeftAlone(t *testing.T) {
+	n := newNode(t)
+	n.expect(twoInbounds)
+	n.changes()
+	n.m.host = lost{n}
+	if codes := n.apply(with(twoInbounds, inA, realityTarget("443", bob))); !strings.Contains(codes, "routing xray_apply_failed") || n.changes() != "" {
+		t.Fatalf("codes %q", codes)
+	}
+	if s := n.report(); s.State != stateFailed || *s.Reason != "读不到 Xray 服务的状态" {
+		t.Fatalf("status %+v", s)
 	}
 }

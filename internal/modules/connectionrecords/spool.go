@@ -21,7 +21,7 @@ const (
 	// maxQueued bounds the queue file, which is all the disk the queue
 	// takes: days of the busiest node.
 	maxQueued = 200 << 20
-	// minFree is left to Xray, 3x-ui and the rest of the node.
+	// minFree is left to Xray and the rest of the node.
 	minFree = 1 << 30
 )
 

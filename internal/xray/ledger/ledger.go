@@ -1,5 +1,5 @@
-// Package ledger keeps the one account of the connections to the Xray that
-// Agent runs. The kernel says which TCP connections exist and what each has
+// Package ledger keeps the one account of the connections to the Agent's own
+// Xray. The kernel says which TCP connections exist and what each has
 // carried; the access log says whose each one is. A connection is bound to
 // its user when a line names it unambiguously, and stays bound until it
 // closes. A line names a connection by inbound port and client address only,
@@ -18,12 +18,12 @@
 // accesslog.Line.UDP), and one opened since is nobody's once lines of two
 // users written while it was open name its address: either may be its own.
 //
-// The ledger tells the xui module how many connections each user holds,
+// The ledger tells the xray module how many connections each user holds,
 // gives the rate limiter each user's connections and tells whoever keeps
 // connection records what a bound connection carried once it ended, unless it
 // was open at the start: the requests on it before then, and so the sites its
 // bytes went to, are unknown. A user's traffic is Xray's own count, which
-// 3x-ui reports; these per-connection bytes say only where it went.
+// that module reports; these per-connection bytes say only where it went.
 //
 // UDP flows have no connection in the kernel's TCP table. A line of an
 // inbound that takes UDP, and that no TCP connection took, counts as a UDP

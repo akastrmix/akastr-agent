@@ -12,7 +12,7 @@ import (
 	changefeature "github.com/akastrmix/akastr-agent/internal/modules/changeip"
 	"github.com/akastrmix/akastr-agent/internal/modules/diagnostics"
 	"github.com/akastrmix/akastr-agent/internal/modules/ipqualityrunner"
-	"github.com/akastrmix/akastr-agent/internal/modules/xui"
+	"github.com/akastrmix/akastr-agent/internal/modules/xray"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 )
 
@@ -43,7 +43,6 @@ func TestModuleConfigurationFailsClosed(t *testing.T) {
 		"unknown module field": `{"ip_watch":{"interval_seconds":60,"ipv6":false,"extra":1}}`,
 		"missing module field": `{"ip_watch":{"interval_seconds":60}}`,
 		"plain HTTP ChangeIP":  `{` + watch + `,"changeip":{"provider":"http_bearer","url":"http://x.test/","bearer_token":"t"}}`,
-		"SOCKS5 without login": `{` + watch + `,"socks5":{"port":1080}}`,
 		"runner with profiles": `{"ipquality_runner":{"profiles":[]}}`,
 		"records without xray": `{` + watch + `,"connection_records":{}}`,
 		"limits without xray":  `{` + watch + `,"rate_limit":{}}`,
@@ -144,10 +143,10 @@ func decodeCloudMessage(data []byte) error {
 		if err != nil {
 			return err
 		}
-		if put.Module != xui.Name {
+		if put.Module != xray.Name {
 			return fmt.Errorf("unsupported state module %q", put.Module)
 		}
-		return new(xui.Panel).Validate(put.Key, put.State)
+		return new(xray.Module).Validate(put.Key, put.State)
 	case "state.keys":
 		_, err := protocol.DecodeStateKeys(envelope)
 		return err
@@ -159,6 +158,9 @@ func decodeCloudMessage(data []byte) error {
 		return nil
 	case diagnostics.RequestType:
 		_, err := diagnostics.DecodeRequest(envelope.Body)
+		return err
+	case xray.LogRequestType:
+		_, err := xray.DecodeLogRequest(envelope.Body)
 		return err
 	case "report.ack":
 		body, err := protocol.DecodeBody[protocol.ReportAckBody](envelope, "report_id")

@@ -1,15 +1,11 @@
-// Package xray holds what every reader of the 3x-ui Xray shares; its
-// subpackages run, read and account for that Xray.
+// Package xray holds what every reader of the Agent's own Xray shares; its
+// subpackages read its access log and account for its connections.
 package xray
 
 import "regexp"
 
-// TestedVersion is the Xray release the Agent is tested with (docs/PROTOCOL.md,
-// xui). Moving to another one starts on the test node; see Cloud UPDATE_GUIDE.
-const TestedVersion = "26.7.28"
-
 var ownedUser = regexp.MustCompile(`^ak-[a-z0-9]{1,61}$`)
 
-// Owned reports whether an Xray user, the email of a 3x-ui client, is one
-// Cloud owns.
+// Owned reports whether an Xray user is an account of Cloud's: the login of a
+// mixed inbound is a user as well.
 func Owned(email string) bool { return ownedUser.MatchString(email) }

@@ -405,7 +405,7 @@ func TestCountsUnderRandomFailures(t *testing.T) {
 	}
 }
 
-// What the owner sees of a node: running, waiting for x-ui to stop, or why
+// What the owner sees of a node: running, waiting for ports, or why
 // neither.
 func TestStatusSaysHowXrayIs(t *testing.T) {
 	n := newNode(t)

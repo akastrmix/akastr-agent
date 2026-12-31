@@ -211,7 +211,7 @@ func TestTargetsOutsideTheContract(t *testing.T) {
 		"rule, unknown field":   {keyRouting, routing, `"networks"`, `"network"`},
 		"rule, unknown out":     {keyRouting, routing, `"outbound":"ak-o-a"`, `"outbound":"ak-o-b"`},
 		"rule, node outbound":   {keyRouting, routing, `"outbound":"ak-o-a"`, `"outbound":"cmcc"`},
-		"rule, panel inbound":   {keyRouting, routing, `"networks":"udp"`, `"inbounds":["3"]`},
+		"rule, inbound number":  {keyRouting, routing, `"networks":"udp"`, `"inbounds":["3"]`},
 		"rule, foreign user":    {keyRouting, routing, `"networks":"udp"`, `"users":["alice"]`},
 		"rule, empty condition": {keyRouting, routing, `"networks":"udp"`, `"domains":[""]`},
 

@@ -22,8 +22,7 @@ const (
 	// it should.
 	verifyWait = 20 * time.Second
 	verifyPoll = 250 * time.Millisecond
-	// restartLimit bounds stopping, starting and checking Xray, which once
-	// begun is finished even when the Agent is asked to stop.
+	// restartLimit bounds stopping, starting and checking Xray.
 	restartLimit = 50 * time.Second
 )
 
@@ -32,13 +31,9 @@ const (
 // nothing of another's change.
 func (m *Module) Apply(ctx context.Context, raw map[string]json.RawMessage) (map[string]string, error) {
 	p := newPass(raw)
-	m.wait(nil)
 	stored := m.stored()
 	documents := []document{stored.document}
-	defer func() {
-		m.explain(p.reason(documents...))
-		m.know(m.stored().document)
-	}()
+	defer func() { m.conclude(p.reason(documents...), p.waiting, m.stored().document) }()
 	if !m.host.installed() {
 		p.fail(p.keys, codeNotInstalled, "节点上没有 Xray 服务或它的目录，请重跑安装命令")
 		return p.result()
@@ -124,11 +119,15 @@ func (m *Module) stored() storedConfig {
 
 // store writes the configuration where only root and Xray's own user read it.
 func (m *Module) store(d document) error {
-	raw := d.encode()
-	if err := layout.WriteFile(m.paths.ConfigFile(), raw, 0o600); err != nil {
+	// Readable before it is in place: Xray may start at any moment.
+	next := m.paths.ConfigFile() + ".new"
+	if err := layout.WriteFile(next, d.encode(), 0o600); err != nil {
 		return err
 	}
-	if err := m.share(m.paths.ConfigFile()); err != nil {
+	if err := m.share(next); err != nil {
+		return err
+	}
+	if err := os.Rename(next, m.paths.ConfigFile()); err != nil {
 		return err
 	}
 	return layout.SyncDirectory(m.paths.ConfigDir())
@@ -240,7 +239,7 @@ func (m *Module) choose(ctx context.Context, p *pass, t targets, want settings, 
 		}
 		slices.Sort(busy)
 		if running == nil {
-			m.wait(allPorts(ports))
+			p.waiting = allPorts(ports)
 		}
 		p.because("端口被别的程序占用：" + strings.Join(busy, "、"))
 		p.fail(p.changed(want, inEffect), codeApplyFailed, "")
@@ -407,10 +406,8 @@ func (m *Module) relaunch(ctx context.Context, p *pass, d document, emails map[s
 		p.fail(p.configured(), codeApplyFailed, "写不了 Xray 的配置文件")
 		return false
 	}
-	limited, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartLimit)
-	defer cancel()
-	started, err := m.restart(limited, d, emails)
-	if running == nil || started == nil || started.id != running.id {
+	started, err := m.restart(ctx, d, emails)
+	if running == nil || (started != nil && started.id != running.id) {
 		m.due = false
 	}
 	m.suspect, m.restarted = repair{}, repair{}
@@ -442,12 +439,21 @@ func (m *Module) countBeforeStop(ctx context.Context, p *pass, keys map[string]b
 }
 
 // restart returns the Xray it started, and an error unless that one serves
-// the whole configuration in time.
+// the whole configuration in time. When the Agent is asked to stop meanwhile
+// it does not wait for that any more, but Xray is left starting, never stopped.
 func (m *Module) restart(ctx context.Context, d document, emails map[string]bool) (*process, error) {
+	if ctx.Err() != nil {
+		return nil, errStopping
+	}
+	ctx, cancel := context.WithTimeout(ctx, restartLimit)
+	defer cancel()
 	// An Xray that keeps failing to start is stopped too, or systemd would
 	// start it again meanwhile.
 	if err := m.host.stop(ctx); err != nil {
 		slog.Error("Xray service did not stop", "error", err.Error())
+		if err := m.host.start(context.WithoutCancel(ctx)); err != nil {
+			slog.Error("Xray service did not start", "error", err.Error())
+		}
 		return nil, errors.New("systemd 没能停止它")
 	}
 	// Nothing runs now, so new counters start where the next process does.
@@ -456,7 +462,7 @@ func (m *Module) restart(ctx context.Context, d document, emails map[string]bool
 	if err := m.traffic.admit(ctx, emails, nil); err != nil {
 		slog.Error("counters of new accounts are not saved yet", "error", err.Error())
 	}
-	if err := m.host.start(ctx); err != nil {
+	if err := m.host.start(context.WithoutCancel(ctx)); err != nil {
 		slog.Error("Xray service did not start", "error", err.Error())
 		return nil, m.withWords(ctx, errors.New("systemd 没能启动它"))
 	}
@@ -466,16 +472,20 @@ func (m *Module) restart(ctx context.Context, d document, emails map[string]bool
 		if err == nil {
 			return started, nil
 		}
+		if ctx.Err() != nil {
+			return started, errStopping
+		}
 		if time.Now().After(deadline) {
 			return started, m.withWords(ctx, err)
 		}
 		select {
 		case <-ctx.Done():
-			return started, err
 		case <-time.After(verifyPoll):
 		}
 	}
 }
+
+var errStopping = errors.New("Agent 正在停止")
 
 // withWords adds why Xray gave up, when it said so.
 func (m *Module) withWords(ctx context.Context, err error) error {

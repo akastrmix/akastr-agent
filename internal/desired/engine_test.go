@@ -66,8 +66,8 @@ func (s *statusLog) take() []protocol.StateStatus {
 func startEngine(t *testing.T, m *recordingModule) (*Engine, *statusLog) {
 	t.Helper()
 	engine := New()
-	engine.Add("xui", m)
-	u := engine.units["xui"]
+	engine.Add("xray", m)
+	u := engine.units["xray"]
 	u.settle, u.recheck, u.retry = 10*time.Millisecond, time.Hour, 20*time.Millisecond
 	log := &statusLog{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -84,7 +84,7 @@ func startEngine(t *testing.T, m *recordingModule) (*Engine, *statusLog) {
 }
 
 func put(key string, version int64, state string) protocol.StatePut {
-	return protocol.StatePut{Module: "xui", Key: key, Version: version, State: json.RawMessage(state)}
+	return protocol.StatePut{Module: "xray", Key: key, Version: version, State: json.RawMessage(state)}
 }
 
 func eventually(t *testing.T, check func() bool) {
@@ -107,13 +107,13 @@ func TestNothingIsAppliedBeforeTheKeyListAndRetiredKeysDrop(t *testing.T) {
 	if len(m.passes()) != 0 {
 		t.Fatal("applied a possibly partial target set")
 	}
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1", "2"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1", "2"}})
 	eventually(t, func() bool { return len(m.passes()) == 1 })
 	if pass := m.passes()[0]; len(pass) != 2 {
 		t.Fatalf("pass %v", pass)
 	}
 	eventually(t, func() bool { return len(log.take()) == 2 })
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"2"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"2"}})
 	eventually(t, func() bool { return len(m.passes()) == 2 })
 	if pass := m.passes()[1]; len(pass) != 1 || pass["2"] == "" {
 		t.Fatalf("retired key still applied: %v", pass)
@@ -124,19 +124,19 @@ func TestStatusIsSentOncePerVersionAndAgainForANewSession(t *testing.T) {
 	m := &recordingModule{}
 	engine, log := startEngine(t, m)
 	_ = engine.Put(put("1", 4, `{"a":1}`))
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	eventually(t, func() bool { return len(m.passes()) == 1 })
 	eventually(t, func() bool {
 		sent := log.take()
-		return len(sent) == 1 && sent[0] == protocol.StateStatus{Module: "xui", Key: "1", Version: 4}
+		return len(sent) == 1 && sent[0] == protocol.StateStatus{Module: "xray", Key: "1", Version: 4}
 	})
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	eventually(t, func() bool { return len(m.passes()) == 2 })
 	if sent := log.take(); len(sent) != 0 {
 		t.Fatalf("unchanged status resent: %v", sent)
 	}
 	engine.ControlReady()
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	eventually(t, func() bool { return len(log.take()) == 1 })
 }
 
@@ -145,7 +145,7 @@ func TestInvalidTargetKeepsThePreviousOne(t *testing.T) {
 	engine, log := startEngine(t, m)
 	_ = engine.Put(put("1", 1, `{"a":1}`))
 	_ = engine.Put(put("1", 2, `{"bad":true}`))
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	eventually(t, func() bool { return len(m.passes()) == 1 })
 	if m.passes()[0]["1"] != `{"a":1}` {
 		t.Fatal("invalid target replaced the previous one")
@@ -160,7 +160,7 @@ func TestInvalidFirstTargetLeavesTheKeyUntouched(t *testing.T) {
 	m := &recordingModule{}
 	engine, _ := startEngine(t, m)
 	_ = engine.Put(put("1", 1, `{"bad":true}`))
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	eventually(t, func() bool { return len(m.passes()) == 1 })
 	if state, named := m.passes()[0]["1"]; !named || state != "" {
 		t.Fatalf("a key named without a usable target must reach the module as nil: %q %v", state, named)
@@ -169,13 +169,13 @@ func TestInvalidFirstTargetLeavesTheKeyUntouched(t *testing.T) {
 
 func TestFailuresAreRetried(t *testing.T) {
 	for name, m := range map[string]*recordingModule{
-		"key":     {fail: map[string]string{"1": "xui_login_failed"}},
-		"cleanup": {err: errors.New("xui_cleanup_failed")},
+		"key":     {fail: map[string]string{"1": "xray_apply_failed"}},
+		"cleanup": {err: errors.New("xray_apply_failed")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			engine, _ := startEngine(t, m)
 			_ = engine.Put(put("1", 1, `{"a":1}`))
-			_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+			_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 			eventually(t, func() bool { return len(m.passes()) >= 3 })
 		})
 	}
@@ -192,12 +192,12 @@ func TestARetiredKeyNamedAgainIsReportedAgain(t *testing.T) {
 	m := &recordingModule{}
 	engine, log := startEngine(t, m)
 	_ = engine.Put(put("1", 1, `{"a":1}`))
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	eventually(t, func() bool { return len(log.take()) == 1 })
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{}})
 	eventually(t, func() bool { return len(m.passes()) == 2 })
 	_ = engine.Put(put("1", 5, `{"a":2}`))
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	eventually(t, func() bool {
 		sent := log.take()
 		return len(sent) == 1 && sent[0].Version == 5
@@ -224,17 +224,17 @@ func (m *blockingModule) Apply(ctx context.Context, targets map[string]json.RawM
 func TestResultOfAKeyRetiredDuringApplyIsNotReported(t *testing.T) {
 	m := &blockingModule{started: make(chan struct{}), release: make(chan struct{})}
 	engine := New()
-	engine.Add("xui", m)
-	u := engine.units["xui"]
+	engine.Add("xray", m)
+	u := engine.units["xray"]
 	u.settle, u.recheck, u.retry = 10*time.Millisecond, time.Hour, time.Hour
 	log := &statusLog{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go engine.Run(ctx, log.send)
 	_ = engine.Put(put("1", 1, `{"a":1}`))
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"1"}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"1"}})
 	<-m.started
-	_ = engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{}})
+	_ = engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{}})
 	close(m.release)
 	eventually(t, func() bool { return len(m.passes()) == 2 })
 	time.Sleep(20 * time.Millisecond)
@@ -257,8 +257,8 @@ func (m *wakingModule) Wake() <-chan struct{} { return m.again }
 func TestPendingKeyIsReportedOnlyOnceSettled(t *testing.T) {
 	m := &wakingModule{recordingModule: recordingModule{fail: map[string]string{"3": module.Pending}}, again: make(chan struct{}, 1)}
 	engine := New()
-	engine.Add("xui", m)
-	u := engine.units["xui"]
+	engine.Add("xray", m)
+	u := engine.units["xray"]
 	u.settle, u.recheck, u.retry = time.Millisecond, time.Hour, time.Hour
 	log := &statusLog{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -270,7 +270,7 @@ func TestPendingKeyIsReportedOnlyOnceSettled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"3", "5"}}); err != nil {
+	if err := engine.Keys(protocol.StateKeys{Module: "xray", Keys: []string{"3", "5"}}); err != nil {
 		t.Fatal(err)
 	}
 	var sent []protocol.StateStatus

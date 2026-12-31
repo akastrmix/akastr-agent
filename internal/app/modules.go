@@ -20,12 +20,8 @@ import (
 	"github.com/akastrmix/akastr-agent/internal/modules/ipwatch"
 	"github.com/akastrmix/akastr-agent/internal/modules/metrics"
 	"github.com/akastrmix/akastr-agent/internal/modules/ratelimit"
-	"github.com/akastrmix/akastr-agent/internal/modules/routing"
-	"github.com/akastrmix/akastr-agent/internal/modules/socks5"
 	"github.com/akastrmix/akastr-agent/internal/modules/software"
 	"github.com/akastrmix/akastr-agent/internal/modules/xray"
-	"github.com/akastrmix/akastr-agent/internal/modules/xui"
-	"github.com/akastrmix/akastr-agent/internal/panel"
 	"github.com/akastrmix/akastr-agent/internal/xray/accesslog"
 	"github.com/akastrmix/akastr-agent/internal/xray/ledger"
 )
@@ -36,13 +32,10 @@ import (
 type modules struct {
 	ipWatch     *ipwatch.Config
 	changeIP    *changeip.Config
-	socks5      *socks5.Config
 	runner      *ipqualityrunner.Config
-	xui         *xui.Config
 	xray        *xray.Config
 	rateLimit   *ratelimit.Config
 	records     *connectionrecords.Config
-	routing     *routing.Config
 	diagnostics *diagnostics.Config
 	firewall    *firewall.Config
 	metrics     *metrics.Config
@@ -55,24 +48,18 @@ func parseModules(sections map[string]json.RawMessage) (modules, error) {
 	for name, raw := range sections {
 		var err error
 		switch name {
-		case xui.Name:
-			m.xui, err = parseSection(xui.ParseConfig, raw)
 		case xray.Name:
 			m.xray, err = parseSection(xray.ParseConfig, raw)
 		case ipwatch.Name:
 			m.ipWatch, err = parseSection(ipwatch.ParseConfig, raw)
 		case changeip.Name:
 			m.changeIP, err = parseSection(changeip.ParseConfig, raw)
-		case socks5.Name:
-			m.socks5, err = parseSection(socks5.ParseConfig, raw)
 		case ipqualityrunner.Name:
 			m.runner, err = parseSection(ipqualityrunner.ParseConfig, raw)
 		case ratelimit.Name:
 			m.rateLimit, err = parseSection(ratelimit.ParseConfig, raw)
 		case connectionrecords.Name:
 			m.records, err = parseSection(connectionrecords.ParseConfig, raw)
-		case routing.Name:
-			m.routing, err = parseSection(routing.ParseConfig, raw)
 		case diagnostics.Name:
 			m.diagnostics, err = parseSection(diagnostics.ParseConfig, raw)
 		case firewall.Name:
@@ -96,10 +83,6 @@ func parseModules(sections map[string]json.RawMessage) (modules, error) {
 	}
 	if m.records != nil && m.xray == nil {
 		return modules{}, errors.New("module connection_records requires xray")
-	}
-	// Routing is written into the 3x-ui panel's Xray template.
-	if m.routing != nil && m.xui == nil {
-		return modules{}, errors.New("module routing requires xui")
 	}
 	return m, nil
 }
@@ -178,28 +161,6 @@ func (m modules) prepare(ctx context.Context, paths layout.Layout, client *http.
 }
 
 func (m modules) build(paths layout.Layout, runtime *Runtime) error {
-	if m.xui != nil {
-		client := panel.New(m.xui.PanelURL, m.xui.Username, m.xui.Password)
-		// The outbound check logs in on its own: a test takes seconds, and a
-		// client makes one call at a time.
-		checks := panel.New(m.xui.PanelURL, m.xui.Username, m.xui.Password)
-		panel, err := xui.NewPanel(client, paths.ModuleDir(xui.Name))
-		if err != nil {
-			return err
-		}
-		runtime.desired.Add(xui.Name, panel)
-		// Cloud holds what the routing module writes in the template, so the
-		// panel's backup leaves it out while the module is on.
-		var reduceTemplate xui.Reduce
-		if m.routing != nil {
-			reduceTemplate = routing.WithoutManaged
-			runtime.desired.Add(routing.Name, routing.New(client))
-			runtime.reporters = append(runtime.reporters, routing.NewHealth(checks))
-		}
-		runtime.reporters = append(runtime.reporters, xui.NewSnapshots(panel, func() ledger.Connections {
-			return ledger.Connections{Log: errors.New("only the xray module's log is read")}
-		}), xui.NewBackup(client, reduceTemplate))
-	}
 	if m.xray != nil {
 		service := xray.New(paths.Xray, paths.ModuleDir(xray.Name))
 		runtime.desired.Add(xray.Name, service)
@@ -231,16 +192,12 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 		runtime.desired.Add(firewall.Name, filter)
 		runtime.workers = append(runtime.workers, filter)
-		var panelPort *int
-		if m.xui != nil {
-			panelPort = m.xui.PanelPort()
-		}
-		runtime.reporters = append(runtime.reporters, firewall.NewStatus(filter, panelPort))
+		runtime.reporters = append(runtime.reporters, firewall.NewStatus(filter))
 	}
 	if m.metrics != nil {
 		runtime.reporters = append(runtime.reporters, metrics.New())
 	}
-	runtime.reporters = append(runtime.reporters, software.New(paths, m.xui != nil, m.xray != nil))
+	runtime.reporters = append(runtime.reporters, software.New(paths, m.xray != nil))
 	sweeper := diagnostics.NewSweeper()
 	for _, item := range m.leftovers(paths, sweeper) {
 		if item.run {

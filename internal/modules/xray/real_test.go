@@ -770,3 +770,66 @@ func TestRealXrayTunnelAndProbes(t *testing.T) {
 		t.Fatal("Xray was restarted")
 	}
 }
+
+// A site with both kinds of address is reached over IPv4, for TCP and UDP
+// alike; one with only IPv6 over that. Since 26.9 Xray would start with IPv6
+// if nothing were set, and many nodes' IPv6 is not where customers expect to
+// come out.
+func TestRealXrayPrefersIPv4(t *testing.T) {
+	h := newMachine(t)
+	website(t)
+	h.hosts, h.trusted = filepath.Join(t.TempDir(), "hosts"), "/dev/null"
+	if err := os.WriteFile(h.hosts, []byte("2606:4700:4700::1111 both.test six.test\n1.1.1.1 both.test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	customers(t, os.Getenv("AKASTR_XRAY"), map[string]string{"2001": realityOut(aliceID)})
+	h.expect(map[string]string{inA: realTarget(realityTarget("443", alice))})
+	for _, c := range []struct{ name, address string }{{"both.test", "1.1.1.1"}, {"six.test", "2606:4700:4700::1111"}} {
+		tcp := listen(t, net.JoinHostPort(c.address, "9090"))
+		reached := make(chan struct{}, 1)
+		go func() {
+			_ = http.Serve(tcp, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached <- struct{}{} }))
+		}()
+		if _, err := fetch(through(t, "127.0.0.1:2001", nil), "http://"+c.name+":9090/", 0); err != nil || len(reached) != 1 {
+			t.Errorf("TCP to %s did not arrive at %s: %v", c.name, c.address, err)
+		}
+		udp, err := net.ListenPacket("udp", net.JoinHostPort(c.address, "9091"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer udp.Close()
+		sendUDP(t, "127.0.0.1:2001", c.name, 9091)
+		_ = udp.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if n, _, err := udp.ReadFrom(make([]byte, 100)); err != nil || n != len("hello") {
+			t.Errorf("UDP to %s did not arrive at %s: %v", c.name, c.address, err)
+		}
+	}
+}
+
+// sendUDP sends one packet to a name through a SOCKS port.
+func sendUDP(t *testing.T, address, name string, port int) {
+	t.Helper()
+	control, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { control.Close() })
+	answer := make([]byte, 100)
+	ask := func(request []byte) int {
+		_, _ = control.Write(request)
+		n, err := control.Read(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	ask([]byte{5, 1, 0})
+	n := ask([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0})
+	relay, err := net.Dial("udp", fmt.Sprintf("127.0.0.1:%d", int(answer[n-2])<<8|int(answer[n-1])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { relay.Close() })
+	packet := append([]byte{0, 0, 0, 3, byte(len(name))}, name...)
+	_, _ = relay.Write(append(append(packet, byte(port>>8), byte(port)), "hello"...))
+}

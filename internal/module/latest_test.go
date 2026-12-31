@@ -41,7 +41,7 @@ func TestPublishedSampleIsAnObject(t *testing.T) {
 // replaces it.
 func TestLatestSendsTheNewestUntilAcknowledged(t *testing.T) {
 	data, failing := `{"n":1}`, false
-	l := NewLatest("xui.snapshot", time.Minute, func(context.Context) ([]byte, error) {
+	l := NewLatest("xray.status", time.Minute, func(context.Context) ([]byte, error) {
 		if failing {
 			return nil, errors.New("unreadable")
 		}
