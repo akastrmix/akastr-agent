@@ -37,7 +37,9 @@ func (x Xray) APISocket() string  { return filepath.Join(x.RunDir, "api.sock") }
 // configuration and needs neither the Agent nor Cloud. Ordered before the
 // Agent, it stops after it, so the Agent counts the last traffic before a
 // reboot. Restarts have no limit: until a port is free or a file repaired,
-// trying again is all there is to do.
+// trying again is all there is to do. The runtime directory is made anew for
+// every start, which a killed Xray needs: it leaves its socket behind, and
+// another would not start over it.
 func (x Xray) Unit() string {
 	current := filepath.Join(x.ProgramDir(), "current")
 	return fmt.Sprintf(`[Unit]

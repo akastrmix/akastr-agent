@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -87,7 +88,7 @@ func newMachine(t *testing.T) *machine {
 
 // agent replaces the Agent's process.
 func (h *machine) agent() {
-	h.m = New(h.paths)
+	h.m = New(h.paths, filepath.Join(filepath.Dir(h.paths.Dir), "state"))
 	h.m.host = h
 	h.m.share = func(string) error { return nil }
 }
@@ -111,6 +112,11 @@ func (h *machine) process(context.Context) (*process, error) {
 func (h *machine) start(context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// systemd makes the runtime directory anew for every start. A killed Xray
+	// leaves its socket there, over which the next would not start.
+	if err := errors.Join(os.RemoveAll(h.paths.RunDir), os.Mkdir(h.paths.RunDir, 0o700)); err != nil {
+		return err
+	}
 	cmd := exec.Command(filepath.Join(h.paths.ProgramDir(), currentDir, "xray"), "run", "-c", h.paths.ConfigFile())
 	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + filepath.Join(h.paths.ProgramDir(), currentDir), "XRAY_BUF_SPLICE=disable"}
 	cmd.Stdout, cmd.Stderr = h.out, h.out
@@ -423,4 +429,82 @@ func TestRealXrayAPI(t *testing.T) {
 	} else if refused, _ = err.(invalid); strings.Contains(mask(refused.words, bad), "short-key") || strings.HasPrefix(refused.words, "main:") {
 		t.Fatalf("words %q", mask(refused.words, bad))
 	}
+}
+
+// Xray's own counts, through everything that makes them start again: what the
+// customers downloaded arrives in Cloud once, a Vision download while it is
+// still running.
+func TestRealXrayCounts(t *testing.T) {
+	h := newMachine(t)
+	web := website(t)
+	customers(t, os.Getenv("AKASTR_XRAY"), map[string]string{"2001": realityOut(aliceID), "2003": ssOut(psk + ":" + psk1)})
+	reality := realTarget(realityTarget("443", alice))
+	both := map[string]string{inA: reality, inB: ssTarget("8443", "tcp,udp", carolS)}
+	h.expect(both)
+	seen, want := newCloud(), map[string]usage{}
+	carry := func(port, email string, up, down int) {
+		t.Helper()
+		if n, err := fetch(through(t, "127.0.0.1:"+port, nil), fmt.Sprint(web, "/", down), up); err != nil || n != down {
+			t.Fatalf("%s: %d of %d bytes, %v", email, n, down, err)
+		}
+		want[email] = usage{want[email].up + int64(up), want[email].down + int64(down)}
+	}
+	check := func(when string) {
+		t.Helper()
+		seen.take(report(t, h.m).Traffic)
+		for email, w := range want {
+			// Each request adds a few hundred bytes of headers.
+			got := seen.total[email]
+			if got.up < w.up || got.up > w.up+w.up/50+10_000 || got.down < w.down || got.down > w.down+w.down/50+10_000 {
+				t.Fatalf("%s: Cloud has %+v of %s, which carried %+v", when, got, email, w)
+			}
+		}
+	}
+	check("before any traffic")
+	carry("2001", "ak-a1", 300_000, 2_000_000)
+	carry("2003", "ak-c3", 200_000, 1_000_000)
+	check("first requests")
+
+	h.agent()
+	carry("2001", "ak-a1", 100_000, 500_000)
+	check("the Agent restarted")
+
+	h.expect(with(both, inA, realTarget(realityTarget("443", bob))))
+	h.expect(both)
+	carry("2001", "ak-a1", 100_000, 500_000)
+	check("removed and added again")
+
+	carry("2003", "ak-c3", 100_000, 500_000)
+	h.m.due = true
+	h.expect(both)
+	carry("2003", "ak-c3", 100_000, 500_000)
+	check("restarted by the module")
+
+	h.mu.Lock()
+	_ = h.cmd.Process.Kill()
+	<-h.exited
+	h.cmd = nil
+	h.mu.Unlock()
+	if err := h.start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Xray's return", func() bool { _, err := h.m.control.traffic(t.Context()); return err == nil })
+	carry("2001", "ak-a1", 100_000, 500_000)
+	carry("2003", "ak-c3", 100_000, 500_000)
+	check("Xray crashed")
+
+	if err := os.Remove(filepath.Join(filepath.Dir(h.paths.Dir), "state", "traffic.json")); err != nil {
+		t.Fatal(err)
+	}
+	h.agent()
+	h.expect(both)
+	carry("2001", "ak-a1", 100_000, 500_000)
+	check("the file was lost")
+
+	before := seen.total["ak-a1"].down
+	_ = download(t, through(t, "127.0.0.1:2001", nil), web)
+	waitFor(t, "a count that grows during the download", func() bool {
+		seen.take(report(t, h.m).Traffic)
+		return seen.total["ak-a1"].down > before+20_000
+	})
 }

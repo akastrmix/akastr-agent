@@ -18,6 +18,8 @@ const (
 	// portPoll is how soon Xray takes over ports another program gives up.
 	portPoll      = 2 * time.Second
 	leftoverRetry = 30 * time.Second
+	// lastCountTimeout keeps an Xray that does not answer from holding up a stop.
+	lastCountTimeout = 5 * time.Second
 )
 
 var (
@@ -37,19 +39,31 @@ func (m *Module) signal() {
 }
 
 // Run watches the ports a pass found taken while no Xray runs, such as those
-// of an x-ui the owner is about to stop.
+// of an x-ui the owner is about to stop. When the Agent stops it counts once
+// more: a machine shutting down stops Xray next.
 func (m *Module) Run(ctx context.Context) error {
 	ticker := time.NewTicker(portPoll)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			m.countOnceMore(context.WithoutCancel(ctx))
 			return ctx.Err()
 		case <-ticker.C:
 		}
 		if m.portsFree() {
 			m.signal()
 		}
+	}
+}
+
+// countOnceMore takes in what Xray carried since the last minute, before it is
+// stopped.
+func (m *Module) countOnceMore(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, lastCountTimeout)
+	defer cancel()
+	if err := m.traffic.collect(ctx, m.read); err != nil && !errors.Is(err, errNotRunning) {
+		slog.Warn("the last traffic is not counted", "error", err.Error())
 	}
 }
 
@@ -75,11 +89,12 @@ func (m *Module) portsFree() bool {
 // Leftovers stops Xray for a node with the module off, and keeps it from
 // coming back with the machine. Its program, configuration and counts stay,
 // for when the module is switched on again.
-func Leftovers(paths layout.Xray) *module.Cleanup {
+func Leftovers(paths layout.Xray, dir string) *module.Cleanup {
 	return module.NewCleanup("Xray service", leftoverRetry, func(ctx context.Context) error {
 		if _, err := os.Stat(paths.UnitFile); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
+		New(paths, dir).countOnceMore(ctx)
 		out, err := exec.CommandContext(ctx, systemctl, "disable", "--now", unitName).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("systemctl disable %s: %w: %s", unitName, err, strings.TrimSpace(string(out)))

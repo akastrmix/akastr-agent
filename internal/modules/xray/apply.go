@@ -60,7 +60,14 @@ func (m *Module) Apply(ctx context.Context, raw map[string]json.RawMessage) (map
 	if !ok {
 		return p.result()
 	}
-	m.converge(ctx, p, chosen, stored, running)
+	emails := t.emails(stored.settings)
+	// An inbound without a usable target has accounts that may be disabled,
+	// which only its target would name.
+	if m.converge(ctx, p, chosen, emails, stored, running) && len(t.held) == 0 {
+		if err := m.traffic.keepOnly(emails); err != nil {
+			slog.Error("Xray traffic counts keep accounts that are gone", "error", err.Error())
+		}
+	}
 	return p.result()
 }
 
@@ -280,30 +287,35 @@ func (m *Module) programDir() string {
 // that the same try is not made over and over.
 type repair struct{ config, process string }
 
-// converge brings Xray to the chosen settings and reads them back.
-func (m *Module) converge(ctx context.Context, p *pass, chosen settings, stored storedConfig, running *process) {
+// converge brings Xray to the chosen settings, reads them back and reports
+// whether all of them are in effect. emails are all accounts of the targets.
+func (m *Module) converge(ctx context.Context, p *pass, chosen settings, emails map[string]bool, stored storedConfig, running *process) bool {
 	d := chosen.document(m.paths)
-	if running == nil {
-		m.relaunch(ctx, p, d, nil)
-		return
+	if running == nil || m.restartDue(d, stored, running) {
+		return m.relaunch(ctx, p, d, emails, running)
 	}
-	if m.restartDue(d, stored, running) {
-		m.relaunch(ctx, p, d, running)
-		return
+	// Counters first, then what the next start uses, then the running Xray:
+	// one that restarts by itself in between comes back with the change, and
+	// counts what the new accounts carry.
+	missing, err := change{}, m.traffic.admit(ctx, emails, m.read)
+	if errors.As(err, new(saveError)) {
+		slog.Error("no new account is let in", "error", err.Error())
+		p.fail(p.configured(), codeApplyFailed, "写不了流量计数文件")
+		return false
 	}
-	if !bytes.Equal(d.encode(), stored.raw) {
-		// First what the next start uses, so that an Xray that restarts by
-		// itself comes back with the change and not without it.
-		if err := m.store(d); err != nil {
-			slog.Error("Xray configuration not stored", "error", err.Error())
-			p.fail(p.changed(chosen, stored.settings), codeApplyFailed, "写不了 Xray 的配置文件")
-			return
+	if err == nil {
+		if !bytes.Equal(d.encode(), stored.raw) {
+			if err := m.store(d); err != nil {
+				slog.Error("Xray configuration not stored", "error", err.Error())
+				p.fail(p.changed(chosen, stored.settings), codeApplyFailed, "写不了 Xray 的配置文件")
+				return false
+			}
 		}
+		missing, err = m.hotUpdate(ctx, d)
 	}
-	missing, err := m.hotUpdate(ctx, d)
 	if err == nil && missing.empty() {
 		m.suspect, m.restarted = repair{}, repair{}
-		return
+		return true
 	}
 	if err != nil {
 		slog.Warn("Xray hot update incomplete", "error", err.Error())
@@ -320,8 +332,9 @@ func (m *Module) converge(ctx context.Context, p *pass, chosen settings, stored 
 		m.incomplete(p, missing, err, codeApplyFailed, "新设置没有全部生效，稍后重试")
 	default:
 		slog.Warn("restarting Xray, which stays different from its configuration")
-		m.relaunch(ctx, p, d, running)
+		return m.relaunch(ctx, p, d, emails, running)
 	}
+	return false
 }
 
 // incomplete gives the code to the keys that are not in effect, or to all
@@ -368,39 +381,58 @@ func (m *Module) restartDue(d document, stored storedConfig, running *process) b
 }
 
 // relaunch stops the running Xray, if there is one, starts it from the
-// configuration and waits until it serves all of it.
-func (m *Module) relaunch(ctx context.Context, p *pass, d document, running *process) {
+// configuration and reports whether it serves all of it.
+func (m *Module) relaunch(ctx context.Context, p *pass, d document, emails map[string]bool, running *process) bool {
+	m.launching.Lock()
+	defer m.launching.Unlock()
+	if running != nil {
+		// What it carried since the last minute goes with the process. One
+		// that does not answer cannot say.
+		if err := m.traffic.collect(ctx, m.read); errors.As(err, new(saveError)) {
+			slog.Error("Xray is not restarted", "error", err.Error())
+			p.fail(p.configured(), codeApplyFailed, "写不了流量计数文件")
+			return false
+		} else if err != nil {
+			slog.Warn("the last traffic before a restart is not counted", "error", err.Error())
+		}
+	}
 	if err := m.store(d); err != nil {
 		slog.Error("Xray configuration not stored", "error", err.Error())
 		p.fail(p.configured(), codeApplyFailed, "写不了 Xray 的配置文件")
-		return
+		return false
 	}
 	limited, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartLimit)
 	defer cancel()
-	started, err := m.restart(limited, d)
+	started, err := m.restart(limited, d, emails)
 	if running == nil || started == nil || started.id != running.id {
 		m.due = false
 	}
+	m.suspect, m.restarted = repair{}, repair{}
 	if err != nil {
 		slog.Error("Xray did not come back as configured", "error", err.Error())
 		p.fail(p.configured(), codeRestartFailed, "Xray 启动后没有恢复正常："+err.Error())
-		m.restarted = repair{}
 		if started != nil {
 			m.restarted = repair{config: string(d.encode()), process: started.id}
 		}
-		return
+		return false
 	}
-	m.suspect, m.restarted = repair{}, repair{}
+	return true
 }
 
 // restart returns the Xray it started, and an error unless that one serves
 // the whole configuration in time.
-func (m *Module) restart(ctx context.Context, d document) (*process, error) {
+func (m *Module) restart(ctx context.Context, d document, emails map[string]bool) (*process, error) {
 	// An Xray that keeps failing to start is stopped too, or systemd would
 	// start it again meanwhile.
 	if err := m.host.stop(ctx); err != nil {
 		slog.Error("Xray service did not stop", "error", err.Error())
 		return nil, errors.New("systemd 没能停止它")
+	}
+	// Nothing runs now, so new counters start where the next process does.
+	// They are kept in memory should the disk refuse them: with everyone cut
+	// off, starting comes first.
+	if err := m.traffic.admit(ctx, emails, nil); err != nil {
+		slog.Error("counters of new accounts are not saved yet", "error", err.Error())
 	}
 	if err := m.host.start(ctx); err != nil {
 		slog.Error("Xray service did not start", "error", err.Error())

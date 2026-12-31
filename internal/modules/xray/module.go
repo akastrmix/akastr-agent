@@ -28,6 +28,7 @@ type Module struct {
 	paths   layout.Xray
 	host    host
 	control control
+	traffic *traffic
 	// share lets Xray read a file the Agent wrote.
 	share      func(path string) error
 	verifyWait time.Duration
@@ -44,6 +45,8 @@ type Module struct {
 	suspect, restarted repair
 
 	wake chan struct{}
+	// launching is held from before Xray is stopped until the next one serves.
+	launching sync.Mutex
 
 	mu sync.Mutex
 	// waiting are the ports Xray would start on if other programs left them.
@@ -54,8 +57,9 @@ type Module struct {
 
 var _ module.Desired = (*Module)(nil)
 
-func New(paths layout.Xray) *Module {
-	return &Module{paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray,
+// New keeps the module's own state in dir.
+func New(paths layout.Xray, dir string) *Module {
+	return &Module{traffic: openTraffic(dir), paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray,
 		verifyWait: verifyWait, wake: make(chan struct{}, 1)}
 }
 
@@ -63,6 +67,14 @@ func (m *Module) explain(reason string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reason = reason
+}
+
+// situation is whether Xray only waits for ports, and why targets are not in
+// effect.
+func (m *Module) situation() (waiting bool, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.waiting) > 0, m.reason
 }
 
 func (m *Module) Validate(key string, raw json.RawMessage) error { return validate(key, raw) }

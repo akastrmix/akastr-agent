@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,8 +26,11 @@ type node struct {
 	notInstalled bool
 	running      *process
 	runs         int
-	// have is what the running Xray serves.
-	have live
+	// have is what the running Xray serves, and carried what it counted.
+	have    live
+	carried map[string]usage
+	// dir is the module's state directory.
+	dir string
 	// log is every change made to it and every start, in order.
 	log []string
 	// taken are ports other programs listen on.
@@ -47,7 +51,7 @@ type node struct {
 func newNode(t *testing.T) *node {
 	t.Helper()
 	root := t.TempDir()
-	n := &node{t: t, paths: layout.Xray{Dir: filepath.Join(root, "xray"), RunDir: filepath.Join(root, "run"), UnitFile: filepath.Join(root, "unit")},
+	n := &node{t: t, dir: filepath.Join(root, "state"), paths: layout.Xray{Dir: filepath.Join(root, "xray"), RunDir: filepath.Join(root, "run"), UnitFile: filepath.Join(root, "unit")},
 		taken: map[listenPort]string{}, ignored: map[string]bool{}, broken: map[string]bool{}}
 	for _, dir := range []string{n.paths.ConfigDir(), filepath.Join(n.paths.ProgramDir(), "a"), n.paths.LogDir()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -63,7 +67,7 @@ func newNode(t *testing.T) *node {
 
 // agent replaces the Agent's process: nothing it held in memory remains.
 func (n *node) agent() {
-	n.m = New(n.paths)
+	n.m = New(n.paths, n.dir)
 	n.m.host, n.m.control, n.m.verifyWait = n, n, 10*time.Millisecond
 	n.m.share = func(string) error { return nil }
 }
@@ -144,6 +148,7 @@ func (n *node) start(context.Context) error {
 	if n.broken[filepath.Base(dir)] {
 		return nil
 	}
+	n.carried = map[string]usage{}
 	n.running = &process{id: fmt.Sprint("run-", n.runs), pid: n.runs, startedAt: time.Unix(int64(n.runs), 0), program: dir}
 	n.have = live{inbounds: map[string][]client{}}
 	for _, i := range d.Inbounds {
@@ -202,6 +207,25 @@ func (n *node) state(_ context.Context, accountsOf []string) (live, error) {
 		}
 	}
 	return have, nil
+}
+
+func (n *node) traffic(context.Context) (map[string]usage, error) {
+	if n.deaf || n.running == nil {
+		return nil, errors.New("no answer")
+	}
+	return maps.Clone(n.carried), nil
+}
+
+// use has a customer send and receive, if Xray lets them in.
+func (n *node) use(email string, up, down int64) bool {
+	for _, clients := range n.have.inbounds {
+		if slices.ContainsFunc(clients, func(c client) bool { return c.Email == email }) {
+			u := n.carried[email]
+			n.carried[email] = usage{u.up + up, u.down + down}
+			return true
+		}
+	}
+	return false
 }
 
 func (n *node) did(command, what string) bool {

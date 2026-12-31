@@ -38,6 +38,9 @@ type control interface {
 	test(ctx context.Context, dir string, d document) error
 	// state reads what is running, the accounts of the inbounds named only.
 	state(ctx context.Context, accountsOf []string) (live, error)
+	// traffic reads how much each account carried in this process, those
+	// removed since included, without resetting anything.
+	traffic(ctx context.Context) (map[string]usage, error)
 
 	addInbounds(ctx context.Context, inbounds []inbound) error
 	removeInbounds(ctx context.Context, tags []string) error
@@ -174,6 +177,39 @@ func (c cli) state(ctx context.Context, accountsOf []string) (live, error) {
 		}
 	}
 	return have, nil
+}
+
+func (c cli) traffic(ctx context.Context) (map[string]usage, error) {
+	// Xray leaves out a count of zero, and the list when there is none.
+	var list struct {
+		Stats []struct {
+			Name  string      `json:"name"`
+			Value json.Number `json:"value"`
+		} `json:"stat"`
+	}
+	if err := c.list(ctx, &list, "statsquery", "-pattern=user>>>"); err != nil {
+		return nil, err
+	}
+	accounts := map[string]usage{}
+	for _, stat := range list.Stats {
+		parts := strings.Split(stat.Name, ">>>")
+		if len(parts) != 4 || parts[0] != "user" || parts[2] != "traffic" || stat.Value == "" {
+			continue
+		}
+		n, err := stat.Value.Int64()
+		if err != nil || n < 0 {
+			return nil, errors.New("xray api statsquery is unreadable")
+		}
+		u := accounts[parts[1]]
+		switch parts[3] {
+		case "uplink":
+			u.up = n
+		case "downlink":
+			u.down = n
+		}
+		accounts[parts[1]] = u
+	}
+	return accounts, nil
 }
 
 func (c cli) send(ctx context.Context, body map[string]any, command string) error {

@@ -152,7 +152,7 @@ func (m modules) leftovers(paths layout.Layout, sweeper *module.Cleanup) []lefto
 		{m.rateLimit == nil, ratelimit.Leftovers()},
 		{m.records == nil, connectionrecords.Leftovers(paths.ModuleDir(connectionrecords.Name))},
 		{m.firewall == nil, firewall.Leftovers(paths.ModuleDir(firewall.Name))},
-		{m.xray == nil, xray.Leftovers(paths.Xray)},
+		{m.xray == nil, xray.Leftovers(paths.Xray, paths.ModuleDir(xray.Name))},
 		{true, sweeper},
 	}
 }
@@ -217,9 +217,12 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 	}
 	if m.xray != nil {
-		service := xray.New(paths.Xray)
+		service := xray.New(paths.Xray, paths.ModuleDir(xray.Name))
 		runtime.desired.Add(xray.Name, service)
 		runtime.workers = append(runtime.workers, service)
+		runtime.reporters = append(runtime.reporters, xray.NewStatus(service, func() ledger.Connections {
+			return ledger.Connections{Log: errors.New("the access log is not read yet")}
+		}))
 	}
 	if m.firewall != nil {
 		filter, err := firewall.New(paths.ModuleDir(firewall.Name), m.controlEndpoint)
