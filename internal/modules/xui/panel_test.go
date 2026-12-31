@@ -361,25 +361,24 @@ func TestSS2022RestartsXrayOnceAfterWrites(t *testing.T) {
 	if writes := fake.takeWrites(); len(writes) != 0 {
 		t.Fatalf("no-op restarted or wrote: %v", writes)
 	}
-	// A renamed customer changes only the comment, yet the panel still removes
-	// the user from Xray and fails to add it back: only a restart restores it.
-	renamed := targets(t, map[string][]Client{
-		"1": {{Email: "ak-s1", Credential: key('B'), Enable: true, Comment: "bob · 标准月付 #12"}},
-		"2": {{Email: "ak-s2", Credential: key('C'), Enable: true}},
-	})
-	if codes, _ := panel.Apply(context.Background(), renamed); len(codes) != 0 {
+	// A renamed customer changes only the comment, which must not cut everyone
+	// on the node: it waits, and goes in with the inbound's next real change.
+	first := Client{Email: "ak-s1", Credential: key('B'), Enable: true, Comment: "bob · 标准月付 #12"}
+	second := Client{Email: "ak-s2", Credential: key('C'), Enable: true, Comment: "carol · 标准月付 #13"}
+	if codes, _ := panel.Apply(context.Background(), targets(t, map[string][]Client{"1": {first}, "2": {second}})); len(codes) != 0 {
 		t.Fatal(codes)
 	}
-	restarts = 0
-	for _, w := range fake.takeWrites() {
-		if w == "restart" {
-			restarts++
-		}
+	if writes := fake.takeWrites(); len(writes) != 0 {
+		t.Fatalf("a comment change alone wrote %v", writes)
 	}
-	if restarts != 1 {
-		t.Fatalf("a comment change restarted Xray %d times", restarts)
+	added := Client{Email: "ak-s3", Credential: key('D'), Enable: true}
+	if codes, _ := panel.Apply(context.Background(), targets(t, map[string][]Client{"1": {first, added}, "2": {second}})); len(codes) != 0 {
+		t.Fatal(codes)
 	}
-	if got := fake.client(1, "ak-s1")["comment"]; got != "bob · 标准月付 #12" {
+	if writes := fake.takeWrites(); strings.Join(writes, ",") != "add ak-s3,update ak-s1,restart" {
+		t.Fatalf("writes %v", writes)
+	}
+	if got := fake.client(1, "ak-s1")["comment"]; got != first.Comment {
 		t.Fatalf("comment %v", got)
 	}
 }
