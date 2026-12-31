@@ -297,8 +297,9 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 		}
 	}
 	// Writes stop at the first failure, and an add can keep failing (its email
-	// held by another inbound): what takes access away goes first, adds last.
-	var actions, adds []action
+	// held by another inbound): what takes access away goes first, adds after it
+	// and mere notes last.
+	var actions, adds, notes []action
 	remaining := len(s.Clients)
 	var unwanted []string
 	for email := range owned {
@@ -353,16 +354,26 @@ func plan(ib panel.Inbound, target Target) ([]action, error) {
 		}
 		// The panel stores no comment for a client it never had one for.
 		comment, _ := current["comment"].(string)
-		if comment != t.Comment {
+		noted := comment == t.Comment
+		if !noted {
 			updated["comment"] = t.Comment
 		}
-		if changed || comment != t.Comment {
-			actions = append(actions, action{kind: "update", identity: identity(current), client: updated})
+		update := action{kind: "update", identity: identity(current), client: updated}
+		if changed {
+			actions = append(actions, update)
+		} else if !noted {
+			notes = append(notes, update)
 		}
 	}
 	actions = append(actions, adds...)
 	if last != "" && len(adds) > 0 {
 		actions = append(actions, action{kind: "delete", identity: last})
+	}
+	// A comment serves only whoever reads the panel, but writing one to a
+	// Shadowsocks 2022 inbound restarts Xray (converge) and cuts everyone on the
+	// node. There it waits for a write that restarts Xray anyway.
+	if len(actions) > 0 || !ss2022(ib.Protocol, s.Method) {
+		actions = append(actions, notes...)
 	}
 	return actions, nil
 }
