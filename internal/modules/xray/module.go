@@ -7,7 +7,11 @@ package xray
 
 import (
 	"encoding/json"
+	"sync"
+	"time"
 
+	"github.com/akastrmix/akastr-agent/internal/layout"
+	"github.com/akastrmix/akastr-agent/internal/module"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 )
 
@@ -19,6 +23,44 @@ type Config struct{}
 func ParseConfig(raw json.RawMessage) (Config, error) {
 	return protocol.DecodeStrict[Config](raw, Name)
 }
+
+type Module struct {
+	paths   layout.Xray
+	host    host
+	control control
+	// share lets Xray read a file the Agent wrote.
+	share      func(path string) error
+	verifyWait time.Duration
+
+	// Only Apply uses these; the engine runs one at a time.
+
+	// tested is the last configuration that passed, with its program.
+	tested string
+	// due is a restart that must still happen: the running Xray started with
+	// other fixed settings than those stored since.
+	due bool
+	// suspect is an Xray found different from its configuration once,
+	// restarted one a restart did not bring to it.
+	suspect, restarted repair
+
+	mu sync.Mutex
+	// reason is why targets are not in effect, as of the last pass.
+	reason string
+}
+
+var _ module.Desired = (*Module)(nil)
+
+func New(paths layout.Xray) *Module {
+	return &Module{paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray, verifyWait: verifyWait}
+}
+
+func (m *Module) explain(reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reason = reason
+}
+
+func (m *Module) Validate(key string, raw json.RawMessage) error { return validate(key, raw) }
 
 // validate rejects a malformed target of any key.
 func validate(key string, raw json.RawMessage) error {

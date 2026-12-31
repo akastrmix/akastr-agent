@@ -3,18 +3,14 @@ package firewall
 import (
 	"cmp"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"maps"
-	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/akastrmix/akastr-agent/internal/listeners"
 	"github.com/akastrmix/akastr-agent/internal/module"
 )
 
@@ -113,7 +109,7 @@ func (s *status) read(ctx context.Context) (statusData, error) {
 		Hits:    hits{Final: []finalHit{}, Ceiling: []ceilingHit{}},
 		Domains: domains, ForeignTables: []string{},
 	}
-	sockets, err := readSockets(s.system.proc)
+	sockets, err := listeners.Read(s.system.proc)
 	if err != nil {
 		slog.Warn("listening sockets unreadable", "error", err.Error())
 	}
@@ -283,72 +279,22 @@ func protocolName(raw json.RawMessage) string {
 	}
 }
 
-type socket struct {
-	protocol string
-	port     int
-	inode    string
-	// onLink is a socket bound to a loopback or link-local address, which
-	// nothing beyond this host or its own link can reach.
-	onLink bool
-}
-
 // dhcpClientPorts are where DHCP clients listen for their server's answers;
 // the rules let those in already, so they are not services to decide on.
 var dhcpClientPorts = map[int]bool{68: true, 546: true}
 
-// readSockets lists the listening TCP sockets and the unconnected UDP ones.
-func readSockets(proc string) ([]socket, error) {
-	var sockets []socket
-	for _, source := range []struct{ file, protocol, state string }{
-		{"net/tcp", "tcp", "0A"}, {"net/tcp6", "tcp", "0A"}, {"net/udp", "udp", "07"}, {"net/udp6", "udp", "07"},
-	} {
-		data, err := os.ReadFile(filepath.Join(proc, source.file))
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return sockets, err
-		}
-		for _, line := range strings.Split(string(data), "\n")[1:] {
-			fields := strings.Fields(line)
-			if len(fields) < 10 || fields[3] != source.state {
-				continue
-			}
-			address, port, ok := parseLocal(fields[1])
-			if !ok {
-				continue
-			}
-			sockets = append(sockets, socket{
-				protocol: source.protocol, port: port, inode: fields[9],
-				onLink: address.IsLoopback() || address.IsLinkLocalUnicast(),
-			})
-		}
-	}
-	return sockets, nil
+// onLink is a socket bound to a loopback or link-local address, which nothing
+// beyond this host or its own link can reach.
+func onLink(s listeners.Socket) bool {
+	return s.Address.IsLoopback() || s.Address.IsLinkLocalUnicast()
 }
 
-// parseLocal reads "ADDRESS:PORT" in /proc/net form: the address is in host
-// byte order per 32-bit word.
-func parseLocal(text string) (netip.Addr, int, bool) {
-	hexAddress, hexPort, found := strings.Cut(text, ":")
-	raw, err := hex.DecodeString(hexAddress)
-	port, perr := strconv.ParseUint(hexPort, 16, 16)
-	if !found || err != nil || perr != nil || (len(raw) != 4 && len(raw) != 16) {
-		return netip.Addr{}, 0, false
-	}
-	for word := 0; word < len(raw); word += 4 {
-		slices.Reverse(raw[word : word+4])
-	}
-	address, _ := netip.AddrFromSlice(raw)
-	return address.Unmap(), int(port), true
-}
-
-func listeningPorts(sockets []socket) []listening {
+func listeningPorts(sockets []listeners.Socket) []listening {
 	seen := map[listening]bool{}
 	result := []listening{}
 	for _, s := range sockets {
-		entry := listening{Protocol: s.protocol, Port: s.port}
-		if s.onLink || s.port == 0 || seen[entry] || (s.protocol == "udp" && dhcpClientPorts[s.port]) {
+		entry := listening{Protocol: s.Protocol, Port: s.Port}
+		if onLink(s) || s.Port == 0 || seen[entry] || (s.Protocol == "udp" && dhcpClientPorts[s.Port]) {
 			continue
 		}
 		seen[entry] = true
@@ -365,29 +311,17 @@ func listeningPorts(sockets []socket) []listening {
 
 // sshPorts are the TCP ports sshd itself listens on beyond loopback and link
 // addresses; an sshd started by a socket unit is not recognized and gives none.
-func sshPorts(proc string, sockets []socket) []int {
+func sshPorts(proc string, sockets []listeners.Socket) []int {
 	owned := map[string]bool{}
-	entries, _ := os.ReadDir(proc)
-	for _, entry := range entries {
-		if _, err := strconv.Atoi(entry.Name()); err != nil {
-			continue
-		}
-		comm, err := os.ReadFile(filepath.Join(proc, entry.Name(), "comm"))
-		if err != nil || strings.TrimSpace(string(comm)) != "sshd" {
-			continue
-		}
-		fds, _ := os.ReadDir(filepath.Join(proc, entry.Name(), "fd"))
-		for _, fd := range fds {
-			link, err := os.Readlink(filepath.Join(proc, entry.Name(), "fd", fd.Name()))
-			if inode, found := strings.CutPrefix(link, "socket:["); err == nil && found {
-				owned[strings.TrimSuffix(inode, "]")] = true
-			}
+	for pid, name := range listeners.Processes(proc) {
+		if name == "sshd" {
+			maps.Copy(owned, listeners.Inodes(proc, pid))
 		}
 	}
 	ports := []int{}
 	for _, s := range sockets {
-		if s.protocol == "tcp" && !s.onLink && owned[s.inode] && !slices.Contains(ports, s.port) && len(ports) < maxSSHPorts {
-			ports = append(ports, s.port)
+		if s.Protocol == "tcp" && !onLink(s) && owned[s.Inode] && !slices.Contains(ports, s.Port) && len(ports) < maxSSHPorts {
+			ports = append(ports, s.Port)
 		}
 	}
 	slices.Sort(ports)

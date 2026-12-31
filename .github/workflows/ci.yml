@@ -65,6 +65,20 @@ jobs:
           grep -q -- '^--- PASS: TestRunScript (' "$RUNNER_TEMP/script.log"
           grep -q -- '^--- PASS: TestScriptRunsAsNobody (' "$RUNNER_TEMP/script.log"
 
+      # The xray module against the official Xray and real clients, in a network
+      # namespace of its own; without AKASTR_XRAY these tests skip.
+      - name: Run the real Xray
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/fetch-xray.sh "$RUNNER_TEMP/xray"
+          go test -c -o "$RUNNER_TEMP/xray.test" ./internal/modules/xray
+          cd internal/modules/xray
+          sudo env AKASTR_XRAY="$RUNNER_TEMP/xray/new" AKASTR_XRAY_OTHER="$RUNNER_TEMP/xray/old" \
+            unshare -n "$RUNNER_TEMP/xray.test" -test.run '^TestReal' -test.count=1 -test.v -test.timeout 5m | tee "$RUNNER_TEMP/xray.log"
+          ! grep -q -- '^--- SKIP' "$RUNNER_TEMP/xray.log"
+          grep -q -- '^--- PASS: TestRealXrayServesAndCutsOff (' "$RUNNER_TEMP/xray.log"
+
       - name: Build and verify release assets
         shell: bash
         run: |

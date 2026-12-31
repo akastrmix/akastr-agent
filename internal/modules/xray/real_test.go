@@ -1,0 +1,426 @@
+package xray
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/net/proxy"
+
+	"github.com/akastrmix/akastr-agent/internal/layout"
+)
+
+// These tests run the official Xray, which needs what an ordinary test run
+// does not have: AKASTR_XRAY names a directory with xray, geoip.dat and
+// geosite.dat, and the test binary runs as root in a network namespace of its
+// own (unshare -n), so that nothing of the machine is touched. CI does so.
+
+// machine is that namespace with an Xray service run as a child process.
+type machine struct {
+	t     *testing.T
+	paths layout.Xray
+	m     *Module
+
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	exited chan struct{}
+	out    *bytes.Buffer
+}
+
+func newMachine(t *testing.T) *machine {
+	t.Helper()
+	source := os.Getenv("AKASTR_XRAY")
+	if source == "" {
+		t.Skip("AKASTR_XRAY names no Xray to run")
+	}
+	links, err := net.Interfaces()
+	if err != nil || len(links) != 1 || links[0].Name != "lo" {
+		t.Fatalf("run this in a network namespace of its own: %v %v", links, err)
+	}
+	for _, args := range [][]string{{"link", "set", "lo", "up"}, {"address", "replace", "1.1.1.1/32", "dev", "lo"},
+		{"-6", "address", "replace", "2606:4700:4700::1111/128", "dev", "lo", "nodad"}} {
+		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ip %v: %v %s", args, err, out)
+		}
+	}
+	root := t.TempDir()
+	h := &machine{t: t, out: &bytes.Buffer{},
+		paths: layout.Xray{Dir: filepath.Join(root, "xray"), RunDir: filepath.Join(root, "run"), UnitFile: filepath.Join(root, "unit")}}
+	for _, dir := range []string{h.paths.ConfigDir(), filepath.Join(h.paths.ProgramDir(), "a"), h.paths.LogDir(), h.paths.RunDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"xray", "geoip.dat", "geosite.dat"} {
+		if err := os.Link(filepath.Join(source, name), filepath.Join(h.paths.ProgramDir(), "a", name)); err != nil {
+			if out, err := exec.Command("cp", filepath.Join(source, name), filepath.Join(h.paths.ProgramDir(), "a", name)).CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+		}
+	}
+	if err := os.Symlink("a", filepath.Join(h.paths.ProgramDir(), currentDir)); err != nil {
+		t.Fatal(err)
+	}
+	h.agent()
+	t.Cleanup(func() { _ = h.stop(context.Background()) })
+	return h
+}
+
+// agent replaces the Agent's process.
+func (h *machine) agent() {
+	h.m = New(h.paths)
+	h.m.host = h
+	h.m.share = func(string) error { return nil }
+}
+
+func (h *machine) installed() bool { return true }
+
+func (h *machine) process(context.Context) (*process, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cmd == nil {
+		return nil, nil
+	}
+	select {
+	case <-h.exited:
+		return nil, nil
+	default:
+	}
+	return readProcess("/proc", h.cmd.Process.Pid)
+}
+
+func (h *machine) start(context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cmd := exec.Command(filepath.Join(h.paths.ProgramDir(), currentDir, "xray"), "run", "-c", h.paths.ConfigFile())
+	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + filepath.Join(h.paths.ProgramDir(), currentDir), "XRAY_BUF_SPLICE=disable"}
+	cmd.Stdout, cmd.Stderr = h.out, h.out
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	h.cmd, h.exited = cmd, exited
+	return nil
+}
+
+func (h *machine) stop(context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cmd != nil {
+		_ = h.cmd.Process.Signal(syscall.SIGTERM)
+		<-h.exited
+		h.cmd = nil
+	}
+	return nil
+}
+
+func (h *machine) ports(pid int, wanted []listenPort) (map[listenPort]bool, map[listenPort]string, error) {
+	return readPorts("/proc", pid, wanted)
+}
+
+func (h *machine) output(context.Context, int) (string, error) { return h.out.String(), nil }
+
+func (h *machine) apply(given map[string]string) string {
+	h.t.Helper()
+	raw := raws(given)
+	for key, target := range raw {
+		if err := h.m.Validate(key, target); err != nil {
+			h.t.Fatalf("%s: %v", key, err)
+		}
+	}
+	codes, err := h.m.Apply(context.Background(), raw)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if len(codes) == 0 {
+		return ""
+	}
+	return fmt.Sprint(codes, " ", h.m.reason)
+}
+
+func (h *machine) expect(given map[string]string) {
+	h.t.Helper()
+	if codes := h.apply(given); codes != "" {
+		h.t.Fatalf("%s\n%s", codes, h.out.String())
+	}
+}
+
+const (
+	aliceID = "00000000-0000-4000-8000-0000000000a1"
+	bobID   = "00000000-0000-4000-8000-0000000000b2"
+	// testPublic belongs to testKey.
+	testPublic = "MrVqAfaeYx77CLFF66h5ZplzWAOvl8N1lsu8vGM85Bs"
+)
+
+// website serves size bytes at /size, endless ones at /stream, and stands in
+// for the site Reality borrows its handshake from. It is at public addresses:
+// since 26.9 Xray's freedom lets no customer reach private ones.
+func website(t *testing.T) (plain string) {
+	t.Helper()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stream" {
+			for {
+				if _, err := w.Write(make([]byte, 1000)); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		size := 0
+		_, _ = fmt.Sscanf(r.URL.Path, "/%d", &size)
+		_, _ = w.Write(make([]byte, size))
+	})
+	listen := func(address string) net.Listener {
+		l, err := net.Listen("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "www.example.com"},
+		DNSNames: []string{"www.example.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secure := listen("127.0.0.1:9443")
+	// Reality breaks off some handshakes by design.
+	borrowed := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	go func() {
+		_ = borrowed.Serve(tls.NewListener(secure, &tls.Config{NextProtos: []string{"h2", "http/1.1"},
+			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}))
+	}()
+	web := listen("1.1.1.1:9080")
+	go func() { _ = http.Serve(web, handler) }()
+	far := listen("[2606:4700:4700::1111]:9080")
+	go func() { _ = http.Serve(far, handler) }()
+	return "http://1.1.1.1:9080"
+}
+
+// customers runs one client Xray with a SOCKS port for each outbound given.
+func customers(t *testing.T, source string, outbounds map[string]string) {
+	t.Helper()
+	var inbounds, outs, rules []string
+	for port, out := range outbounds {
+		inbounds = append(inbounds, `{"tag":"in-`+port+`","listen":"127.0.0.1","port":`+port+`,"protocol":"mixed","settings":{"udp":true}}`)
+		outs = append(outs, `{"tag":"out-`+port+`",`+out+`}`)
+		rules = append(rules, `{"inboundTag":["in-`+port+`"],"outboundTag":"out-`+port+`"}`)
+	}
+	config := `{"log":{"loglevel":"warning"},"inbounds":[` + strings.Join(inbounds, ",") + `],"outbounds":[` + strings.Join(outs, ",") +
+		`],"routing":{"rules":[` + strings.Join(rules, ",") + `]}}`
+	cmd := exec.Command(filepath.Join(source, "xray"), "run", "-c", "stdin:")
+	cmd.Stdin = strings.NewReader(config)
+	out := &bytes.Buffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if t.Failed() {
+			t.Logf("client: %s", out)
+		}
+	})
+	for port := range outbounds {
+		waitFor(t, "client port "+port, func() bool {
+			c, err := net.Dial("tcp", "127.0.0.1:"+port)
+			if err == nil {
+				c.Close()
+			}
+			return err == nil
+		})
+	}
+}
+
+func waitFor(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	for range 200 {
+		if ready() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("%s did not happen", what)
+}
+
+func realityOut(id string) string {
+	return `"protocol":"vless","settings":{"address":"127.0.0.1","port":443,"id":"` + id + `","flow":"xtls-rprx-vision","encryption":"none"},` +
+		`"streamSettings":{"network":"raw","security":"reality","realitySettings":{"fingerprint":"chrome","serverName":"www.example.com",` +
+		`"password":"` + testPublic + `","shortId":"6ba85179e30d4fc2"}}`
+}
+
+func ssOut(userKey string) string {
+	return `"protocol":"shadowsocks","settings":{"address":"127.0.0.1","port":8443,"method":"2022-blake3-aes-256-gcm","password":"` + userKey + `"}`
+}
+
+// through is an HTTP client behind a SOCKS port, a new connection each time.
+func through(t *testing.T, address string, auth *proxy.Auth) *http.Client {
+	t.Helper()
+	dialer, err := proxy.SOCKS5("tcp", address, auth, proxy.Direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: dialer.(proxy.ContextDialer).DialContext}}
+}
+
+func fetch(client *http.Client, url string, body int) (int, error) {
+	response, err := client.Post(url, "application/octet-stream", bytes.NewReader(make([]byte, body)))
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	n, err := io.Copy(io.Discard, response.Body)
+	return int(n), err
+}
+
+// download keeps a connection open and reports when it is cut.
+func download(t *testing.T, client *http.Client, url string) <-chan struct{} {
+	t.Helper()
+	client.Timeout = 0
+	response, err := client.Get(url + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		close(cut)
+	}()
+	return cut
+}
+
+func isCut(cut <-chan struct{}, within time.Duration) bool {
+	select {
+	case <-cut:
+		return true
+	case <-time.After(within):
+		return false
+	}
+}
+
+func realTarget(target string) string {
+	return strings.Replace(target, "www.example.com:443", "127.0.0.1:9443", 1)
+}
+
+// The three kinds of inbound and a forward serve real clients; a disabled
+// account is cut off at once and nobody else's connection is.
+func TestRealXrayServesAndCutsOff(t *testing.T) {
+	h := newMachine(t)
+	source := os.Getenv("AKASTR_XRAY")
+	web := website(t)
+	customers(t, source, map[string]string{"2001": realityOut(aliceID), "2002": realityOut(bobID), "2003": ssOut(psk + ":" + psk1), "2004": ssOut(psk)})
+	reality := func(users string) string { return realTarget(realityTarget("443", users)) }
+	forwards := `{"forwards":[{"protocol":"tcp","port":7001,"to":"2606:4700:4700::1111","to_port":9080}]}`
+	given := map[string]string{inA: reality(alice + "," + bob), inB: ssTarget("8443", "tcp,udp", carolS),
+		inboundPrefix + idC: mixedTarget("1080", "checker", "p@ss word"), keyForwards: forwards,
+		keyRouting: routingWith("ak-o-a", `{"domains":["geosite:china-list"],"outbound":"blocked"},{"users":["ak-c3"],"ports":"9080","outbound":"ak-o-a"}`)}
+	h.expect(given)
+	h.expect(given)
+
+	for name, c := range map[string]struct {
+		address string
+		auth    *proxy.Auth
+		ok      bool
+	}{
+		"reality":                 {"127.0.0.1:2001", nil, true},
+		"ss2022":                  {"127.0.0.1:2003", nil, true},
+		"ss2022, inbound's own":   {"127.0.0.1:2004", nil, false},
+		"mixed":                   {"127.0.0.1:1080", &proxy.Auth{User: "checker", Password: "p@ss word"}, true},
+		"mixed, over IPv6":        {"[::1]:1080", &proxy.Auth{User: "checker", Password: "p@ss word"}, true},
+		"mixed with a wrong pass": {"127.0.0.1:1080", &proxy.Auth{User: "checker", Password: "guess"}, false},
+	} {
+		n, err := fetch(through(t, c.address, c.auth), web+"/1000", 10)
+		if ok := err == nil && n == 1000; ok != c.ok {
+			t.Errorf("%s: %d bytes, %v", name, n, err)
+		}
+	}
+	if n, err := fetch(&http.Client{Timeout: 3 * time.Second}, "http://127.0.0.1:7001/1000", 0); err != nil || n != 1000 {
+		t.Errorf("forward: %d bytes, %v", n, err)
+	}
+
+	hers, his, carols := download(t, through(t, "127.0.0.1:2001", nil), web), download(t, through(t, "127.0.0.1:2002", nil), web), download(t, through(t, "127.0.0.1:2003", nil), web)
+	before, _ := h.process(t.Context())
+	// Alice expires while the owner's new rule is wrong.
+	expired := with(given, inA, reality(strings.Replace(alice, `"enabled":true`, `"enabled":false`, 1)+","+bob),
+		keyRouting, routingWith("ak-o-a", `{"domains":["geosite:no-such-list"],"outbound":"blocked"}`))
+	if codes := h.apply(expired); !strings.Contains(codes, "map[routing:xray_config_rejected]") || !strings.Contains(codes, "NO-SUCH-LIST") {
+		t.Fatalf("codes %s", codes)
+	}
+	if !isCut(hers, 2*time.Second) {
+		t.Error("a disabled account's download goes on")
+	}
+	if _, err := fetch(through(t, "127.0.0.1:2001", nil), web+"/1000", 0); err == nil {
+		t.Error("a disabled account still connects")
+	}
+	// The last account of an ss2022 inbound goes: it stops listening, so its
+	// own password opens nothing.
+	h.expect(with(given, inA, reality(bob), inB, ssTarget("8443", "tcp,udp", strings.Replace(carolS, `"enabled":true`, `"enabled":false`, 1))))
+	if !isCut(carols, 2*time.Second) {
+		t.Error("a disabled ss2022 account's download goes on")
+	}
+	if c, err := net.Dial("tcp", "127.0.0.1:8443"); err == nil {
+		c.Close()
+		t.Error("an ss2022 inbound without accounts listens")
+	}
+	// Everyone new, other routing, another forward: Bob never notices.
+	h.expect(with(given, inA, reality(bob+","+alice), keyRouting, noRouting, keyForwards, noForwards))
+	if isCut(his, 300*time.Millisecond) {
+		t.Error("another customer's change cut a connection")
+	}
+	if after, _ := h.process(t.Context()); after == nil || after.id != before.id {
+		t.Error("Xray was restarted")
+	}
+}
+
+// What the module relies on in the api that Xray does not promise.
+func TestRealXrayAPI(t *testing.T) {
+	h := newMachine(t)
+	given := map[string]string{inA: realTarget(realityTarget("443", alice+","+tunnel("ak-t1", "ak-t-peer")))}
+	h.expect(given)
+	x := cli{h.paths}
+	have, err := x.state(t.Context(), h.m.stored().document.accountsOf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := h.m.stored().document.changeFrom(have); !c.empty() {
+		t.Fatalf("a fresh start differs: %+v", c)
+	}
+	// Words of a refusal reach the owner without the key in them.
+	bad := h.m.stored().document
+	bad.Inbounds[0].Stream.Reality.PrivateKey = "short-key"
+	var refused invalid
+	if err := x.test(t.Context(), h.m.programDir(), bad.forTest()); err == nil || !strings.Contains(err.Error(), "privateKey") {
+		t.Fatalf("test: %v", err)
+	} else if refused, _ = err.(invalid); strings.Contains(mask(refused.words, bad), "short-key") || strings.HasPrefix(refused.words, "main:") {
+		t.Fatalf("words %q", mask(refused.words, bad))
+	}
+}
