@@ -2,6 +2,7 @@ package xray
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,8 @@ type control interface {
 	// replaceRules swaps the whole table at once: a connection meets the old
 	// one or the new one, never an empty one.
 	replaceRules(ctx context.Context, routing routingObject) error
+	// observations are the last probes Xray made through its outbounds.
+	observations(ctx context.Context) (map[string]observation, error)
 	// reopenLog has Xray close its logs and open them again by their paths.
 	reopenLog(ctx context.Context) error
 }
@@ -87,20 +90,23 @@ func (c cli) test(ctx context.Context, dir string, d document) error {
 	return err
 }
 
-// failure is why Xray did not start, from what it printed: the line that says
-// so without the part every such line has, or else the last line.
+// startFailure begins the line in which Xray says why it gives up.
+const startFailure = "Failed to start: "
+
+// failure is why Xray did not start, from what it printed: the last line that
+// says so, without the part every such line has, or else the last line.
 func failure(output string) string {
-	last := ""
+	words, last := "", ""
 	for line := range strings.Lines(output) {
 		line = strings.TrimSpace(line)
-		if words, found := strings.CutPrefix(line, "Failed to start: "); found {
-			return strings.TrimPrefix(strings.TrimPrefix(words, "main: "), "failed to load config files: [stdin:] > ")
+		if said, found := strings.CutPrefix(line, startFailure); found {
+			words = strings.TrimPrefix(strings.TrimPrefix(said, "main: "), "failed to load config files: [stdin:] > ")
 		}
 		if line != "" {
 			last = line
 		}
 	}
-	return last
+	return cmp.Or(words, last)
 }
 
 func (c cli) api(ctx context.Context, input []byte, command string, args ...string) ([]byte, error) {

@@ -480,7 +480,7 @@ func (m *Module) restart(ctx context.Context, d document, emails map[string]bool
 // withWords adds why Xray gave up, when it said so.
 func (m *Module) withWords(ctx context.Context, err error) error {
 	output, readErr := m.host.output(ctx, 20)
-	if readErr != nil || !strings.Contains(output, "Failed to start") {
+	if readErr != nil || !strings.Contains(output, startFailure) {
 		return err
 	}
 	return fmt.Errorf("%w（%s）", err, failure(output))

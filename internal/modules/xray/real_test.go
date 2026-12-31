@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,9 @@ type machine struct {
 	t     *testing.T
 	paths layout.Xray
 	m     *Module
+
+	// hosts and trusted replace the names and certificates Xray knows.
+	hosts, trusted string
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -124,8 +128,12 @@ func (h *machine) start(context.Context) error {
 	if err := errors.Join(os.RemoveAll(h.paths.RunDir), os.Mkdir(h.paths.RunDir, 0o700)); err != nil {
 		return err
 	}
-	cmd := exec.Command(filepath.Join(h.paths.ProgramDir(), currentDir, "xray"), "run", "-c", h.paths.ConfigFile())
-	cmd.Env = []string{"XRAY_LOCATION_ASSET=" + filepath.Join(h.paths.ProgramDir(), currentDir), "XRAY_BUF_SPLICE=disable"}
+	program := filepath.Join(h.paths.ProgramDir(), currentDir, "xray")
+	cmd := exec.Command(program, "run", "-c", h.paths.ConfigFile())
+	if h.hosts != "" {
+		cmd = exec.Command("unshare", "-m", "sh", "-c", `mount --bind "$1" /etc/hosts && exec "$2" run -c "$3"`, "sh", h.hosts, program, h.paths.ConfigFile())
+	}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SSL_CERT_FILE=" + h.trusted, "XRAY_LOCATION_ASSET=" + filepath.Join(h.paths.ProgramDir(), currentDir), "XRAY_BUF_SPLICE=disable"}
 	cmd.Stdout, cmd.Stderr = h.out, h.out
 	if err := cmd.Start(); err != nil {
 		return err
@@ -190,7 +198,17 @@ const (
 // since 26.9 Xray's freedom lets no customer reach private ones.
 func website(t *testing.T) (plain string) {
 	t.Helper()
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := handle()
+	borrow(t, "127.0.0.1:9443", "www.example.com", handler)
+	web := listen(t, "1.1.1.1:9080")
+	go func() { _ = http.Serve(web, handler) }()
+	far := listen(t, "[2606:4700:4700::1111]:9080")
+	go func() { _ = http.Serve(far, handler) }()
+	return "http://1.1.1.1:9080"
+}
+
+func handle() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/stream" {
 			for {
 				if _, err := w.Write(make([]byte, 1000)); err != nil {
@@ -205,36 +223,39 @@ func website(t *testing.T) (plain string) {
 		_, _ = fmt.Sscanf(r.URL.Path, "/%d", &size)
 		_, _ = w.Write(make([]byte, size))
 	})
-	listen := func(address string) net.Listener {
-		l, err := net.Listen("tcp", address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { l.Close() })
-		return l
+}
+
+func listen(t *testing.T, address string) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+
+// borrow serves a site over TLS 1.3 and HTTP/2 and returns its certificate.
+func borrow(t *testing.T, address, name string, handler http.Handler) (certificate []byte) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "www.example.com"},
-		DNSNames: []string{"www.example.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, IsCA: true, BasicConstraintsValid: true,
+		DNSNames: []string{name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secure := listen("127.0.0.1:9443")
+	secure := listen(t, address)
 	// Reality breaks off some handshakes by design.
-	borrowed := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	server := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
 	go func() {
-		_ = borrowed.Serve(tls.NewListener(secure, &tls.Config{NextProtos: []string{"h2", "http/1.1"},
+		_ = server.Serve(tls.NewListener(secure, &tls.Config{NextProtos: []string{"h2", "http/1.1"},
 			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}))
 	}()
-	web := listen("1.1.1.1:9080")
-	go func() { _ = http.Serve(web, handler) }()
-	far := listen("[2606:4700:4700::1111]:9080")
-	go func() { _ = http.Serve(far, handler) }()
-	return "http://1.1.1.1:9080"
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 // customers runs one client Xray with a SOCKS port for each outbound given.
@@ -246,8 +267,22 @@ func customers(t *testing.T, source string, outbounds map[string]string) {
 		outs = append(outs, `{"tag":"out-`+port+`",`+out+`}`)
 		rules = append(rules, `{"inboundTag":["in-`+port+`"],"outboundTag":"out-`+port+`"}`)
 	}
-	config := `{"log":{"loglevel":"warning"},"inbounds":[` + strings.Join(inbounds, ",") + `],"outbounds":[` + strings.Join(outs, ",") +
-		`],"routing":{"rules":[` + strings.Join(rules, ",") + `]}}`
+	peer(t, source, `{"log":{"loglevel":"warning"},"inbounds":[`+strings.Join(inbounds, ",")+`],"outbounds":[`+strings.Join(outs, ",")+
+		`],"routing":{"rules":[`+strings.Join(rules, ",")+`]}}`)
+	for port := range outbounds {
+		waitFor(t, "client port "+port, func() bool {
+			c, err := net.Dial("tcp", "127.0.0.1:"+port)
+			if err == nil {
+				c.Close()
+			}
+			return err == nil
+		})
+	}
+}
+
+// peer runs an Xray of its own until the test ends.
+func peer(t *testing.T, source, config string) {
+	t.Helper()
 	cmd := exec.Command(filepath.Join(source, "xray"), "run", "-c", "stdin:")
 	cmd.Stdin = strings.NewReader(config)
 	out := &bytes.Buffer{}
@@ -262,15 +297,6 @@ func customers(t *testing.T, source string, outbounds map[string]string) {
 			t.Logf("client: %s", out)
 		}
 	})
-	for port := range outbounds {
-		waitFor(t, "client port "+port, func() bool {
-			c, err := net.Dial("tcp", "127.0.0.1:"+port)
-			if err == nil {
-				c.Close()
-			}
-			return err == nil
-		})
-	}
 }
 
 func waitFor(t *testing.T, what string, ready func() bool) {
@@ -679,4 +705,68 @@ type alsoCount struct {
 
 func (a alsoCount) Run(ctx context.Context, emit func([]accesslog.Line)) error {
 	return a.Log.Run(ctx, func(lines []accesslog.Line) { a.see(lines); emit(lines) })
+}
+
+// Xray's own probes, and a reverse tunnel to a peer: a customer sent into it
+// comes out at the peer, never from this node, whether it is connected or not.
+func TestRealXrayTunnelAndProbes(t *testing.T) {
+	h := newMachine(t)
+	source := os.Getenv("AKASTR_XRAY")
+	web := website(t)
+	h.hosts, h.trusted = filepath.Join(t.TempDir(), "hosts"), filepath.Join(t.TempDir(), "ca.pem")
+	certificate := borrow(t, "1.1.1.1:443", "www.google.com", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	if err := errors.Join(os.WriteFile(h.hosts, []byte("1.1.1.1 www.google.com\n"), 0o644), os.WriteFile(h.trusted, certificate, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	// The site the probes ask for has port 443.
+	at444 := func(out string) string { return strings.Replace(out, `"port":443`, `"port":444`, 1) }
+	customers(t, source, map[string]string{"2001": at444(realityOut(aliceID)), "2002": at444(realityOut(bobID))})
+	h.expect(map[string]string{inA: realTarget(realityTarget("444", alice+","+bob+","+tunnel("ak-t1", "ak-t-peer"))),
+		keyRouting: `{"default_outbound":"direct","outbounds":[{"tag":"ak-o-up","config":{"protocol":"freedom"}},` +
+			`{"tag":"ak-o-down","config":{"protocol":"socks","settings":{"address":"127.0.0.1","port":9}}}],"rules":[{"users":["ak-b2"],"outbound":"ak-t-peer"}]}`})
+	health := func() string {
+		results, err := h.m.outboundHealth(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range results {
+			up := "?"
+			if r.Up != nil {
+				up = fmt.Sprint(*r.Up, r.DelayMS != nil)
+			}
+			out = append(out, r.Tag+" "+up)
+		}
+		return strings.Join(out, ", ")
+	}
+	waitFor(t, "the first probes", func() bool { return health() == "ak-o-down false false, ak-o-up true true, ak-t-peer false false" })
+
+	bobs := through(t, "127.0.0.1:2002", nil)
+	if n, err := fetch(bobs, web+"/1000", 0); err == nil {
+		t.Fatalf("%d bytes came through a tunnel nobody is connected to", n)
+	}
+	peer(t, source, `{"log":{"loglevel":"warning"},"outbounds":[{"tag":"direct","protocol":"freedom","settings":{"firewall":[{"action":"allow"}],"redirect":"1.1.1.1:9081"}},{"tag":"tunnel",`+
+		strings.Replace(strings.Replace(at444(realityOut(testUUID)), `"flow":"xtls-rprx-vision",`, "", 1), `"encryption":"none"`, `"encryption":"none","reverse":{"tag":"from-node"}`, 1)+
+		`}],"routing":{"rules":[{"inboundTag":["from-node"],"outboundTag":"direct"}]}}`)
+	exit := listen(t, "1.1.1.1:9081")
+	go func() {
+		_ = http.Serve(exit, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("peer")) }))
+	}()
+	waitFor(t, "the tunnel", func() bool { n, err := fetch(bobs, web+"/1000", 0); return err == nil && n == len("peer") })
+	if got := health(); !strings.HasSuffix(got, "ak-t-peer ?") {
+		t.Fatalf("health %s", got)
+	}
+	if n, err := fetch(through(t, "127.0.0.1:2001", nil), web+"/1000", 0); err != nil || n != 1000 {
+		t.Fatalf("another customer: %d bytes, %v", n, err)
+	}
+	// A pass leaves the outbound the tunnel brought alone.
+	before, _ := h.process(t.Context())
+	d := h.m.stored().document
+	have, err := h.m.control.state(t.Context(), d.accountsOf())
+	if err != nil || !d.changeFrom(have).empty() {
+		t.Fatalf("with a tunnel connected: %+v, %v", d.changeFrom(have), err)
+	}
+	if after, _ := h.process(t.Context()); after.id != before.id {
+		t.Fatal("Xray was restarted")
+	}
 }

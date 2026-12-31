@@ -216,7 +216,8 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 		connections := ledger.New(lines, ended)
 		runtime.workers = append(runtime.workers, connections)
-		runtime.reporters = append(runtime.reporters, xray.NewStatus(service, connections.Connections))
+		runtime.reporters = append(runtime.reporters, xray.NewStatus(service, connections.Connections), xray.NewHealth(service))
+		runtime.addQueries(xray.NewLogQuery(service))
 		if m.rateLimit != nil {
 			limiter := ratelimit.New(connections)
 			runtime.desired.Add(ratelimit.Name, limiter)

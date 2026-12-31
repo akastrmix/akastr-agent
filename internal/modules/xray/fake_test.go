@@ -46,6 +46,8 @@ type node struct {
 	// broken versions exit at once when started.
 	broken map[string]bool
 	words  string
+	// probes are the observatory's results.
+	probes map[string]observation
 	// source is where releases are downloaded from.
 	source string
 }
@@ -233,6 +235,8 @@ func (n *node) use(email string, up, down int64) bool {
 	}
 	return false
 }
+
+func (n *node) observations(context.Context) (map[string]observation, error) { return n.probes, nil }
 
 func (n *node) reopenLog(context.Context) error { return nil }
 

@@ -51,7 +51,8 @@ type host interface {
 	// ports tells which of the wanted ports the process holds, and which
 	// another program does, by its name.
 	ports(pid int, wanted []listenPort) (held map[listenPort]bool, taken map[listenPort]string, err error)
-	// output is the last lines Xray printed, its access log aside.
+	// output is the last lines Xray printed, its access log aside, and what
+	// systemd says of it, such as being out of memory.
 	output(ctx context.Context, lines int) (string, error)
 }
 
@@ -195,8 +196,7 @@ func readPorts(proc string, pid int, wanted []listenPort) (held map[listenPort]b
 }
 
 func (s service) output(ctx context.Context, lines int) (string, error) {
-	// The field matches what the service printed, not what systemd says of it.
 	out, err := exec.CommandContext(ctx, journalctl, "--quiet", "--no-pager", "--output=cat",
-		"--lines="+strconv.Itoa(lines), "_SYSTEMD_UNIT="+unitName).Output()
+		"--lines="+strconv.Itoa(lines), "--unit="+unitName).Output()
 	return string(out), err
 }
