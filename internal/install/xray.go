@@ -35,15 +35,17 @@ func installXray(ctx context.Context, o Options) error {
 		return err
 	}
 	paths := o.Layout.Xray
+	// The installer runs as root; what is not Xray's own is its.
+	self, group := os.Geteuid(), os.Getegid()
 	for _, dir := range []struct {
 		path string
 		mode os.FileMode
 		uid  int
 		gid  int
 	}{
-		{paths.Dir, 0o755, 0, 0},
-		{paths.ProgramDir(), 0o755, 0, 0},
-		{paths.ConfigDir(), 0o750, 0, gid},
+		{paths.Dir, 0o755, self, group},
+		{paths.ProgramDir(), 0o755, self, group},
+		{paths.ConfigDir(), 0o750, self, gid},
 		{paths.LogDir(), 0o750, uid, gid},
 	} {
 		if err := os.MkdirAll(dir.path, 0o700); err != nil {
