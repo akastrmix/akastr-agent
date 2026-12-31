@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	osuser "os/user"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,22 +47,42 @@ func (m *Module) Apply(ctx context.Context, raw map[string]json.RawMessage) (map
 		return p.result()
 	}
 	t := decodeTargets(raw)
-	want, wanted := t.settings(stored.settings)
-	if wanted {
-		documents = append(documents, want.document(m.paths))
+	replacement, available := m.prepareRelease(p, t.release, running)
+	if !available {
+		return p.result()
 	}
+	asked := m.restartAsked(p, t.release)
+	if asked && replacement == "" {
+		m.due = true
+	}
+	want, wanted := t.settings(stored.settings)
+	emails := t.emails(stored.settings)
+	inEffect, tried := false, false
 	if !wanted {
 		p.fail(p.configured(), codeApplyFailed, "分流、转发或入站的设置不可用，无法启动 Xray")
-		return p.result()
+	} else {
+		documents = append(documents, want.document(m.paths))
+		var chosen settings
+		if chosen, tried = m.choose(ctx, p, t, want, stored, running); tried {
+			inEffect = m.converge(ctx, p, chosen, emails, stored, running)
+		}
 	}
-	chosen, ok := m.choose(ctx, p, t, want, stored, running)
-	if !ok {
-		return p.result()
+	switch {
+	case running == nil:
+	case replacement != "":
+		// Replacing it is the restart asked for as well.
+		if !m.replace(ctx, p, *t.release, replacement, emails) && asked {
+			m.due = true
+			m.signal()
+		}
+	case !tried && m.due && stored.settings != nil:
+		// A restart asked for does not wait for settings that cannot be
+		// applied: they may be why it was asked.
+		m.relaunch(ctx, p, stored.document, emails, running)
 	}
-	emails := t.emails(stored.settings)
 	// An inbound without a usable target has accounts that may be disabled,
 	// which only its target would name.
-	if m.converge(ctx, p, chosen, emails, stored, running) && len(t.held) == 0 {
+	if inEffect && len(t.held) == 0 {
 		if err := m.traffic.keepOnly(emails); err != nil {
 			slog.Error("Xray traffic counts keep accounts that are gone", "error", err.Error())
 		}
@@ -263,7 +282,7 @@ func (s settings) sharedPorts() (keys map[string]bool, reason string) {
 func (m *Module) test(ctx context.Context, s settings, stored storedConfig) error {
 	d := s.document(m.paths)
 	raw := d.encode()
-	dir := m.programDir()
+	dir := m.programs.current()
 	passed := dir + "\n" + string(raw)
 	if bytes.Equal(raw, stored.raw) || m.tested == passed {
 		return nil
@@ -273,14 +292,6 @@ func (m *Module) test(ctx context.Context, s settings, stored storedConfig) erro
 	}
 	m.tested = passed
 	return nil
-}
-
-func (m *Module) programDir() string {
-	dir, err := filepath.EvalSymlinks(filepath.Join(m.paths.ProgramDir(), currentDir))
-	if err != nil {
-		return ""
-	}
-	return dir
 }
 
 // repair remembers one try to bring a running Xray to its configuration, so
@@ -377,7 +388,7 @@ func (m *Module) restartDue(d document, stored storedConfig, running *process) b
 	if stored.settings != nil && d.fixed() != stored.document.fixed() {
 		m.due = true
 	}
-	return m.due || running.program != m.programDir()
+	return m.due || running.program != m.programs.current()
 }
 
 // relaunch stops the running Xray, if there is one, starts it from the
@@ -385,16 +396,8 @@ func (m *Module) restartDue(d document, stored storedConfig, running *process) b
 func (m *Module) relaunch(ctx context.Context, p *pass, d document, emails map[string]bool, running *process) bool {
 	m.launching.Lock()
 	defer m.launching.Unlock()
-	if running != nil {
-		// What it carried since the last minute goes with the process. One
-		// that does not answer cannot say.
-		if err := m.traffic.collect(ctx, m.read); errors.As(err, new(saveError)) {
-			slog.Error("Xray is not restarted", "error", err.Error())
-			p.fail(p.configured(), codeApplyFailed, "写不了流量计数文件")
-			return false
-		} else if err != nil {
-			slog.Warn("the last traffic before a restart is not counted", "error", err.Error())
-		}
+	if running != nil && !m.countBeforeStop(ctx, p, p.configured()) {
+		return false
 	}
 	if err := m.store(d); err != nil {
 		slog.Error("Xray configuration not stored", "error", err.Error())
@@ -410,11 +413,27 @@ func (m *Module) relaunch(ctx context.Context, p *pass, d document, emails map[s
 	m.suspect, m.restarted = repair{}, repair{}
 	if err != nil {
 		slog.Error("Xray did not come back as configured", "error", err.Error())
-		p.fail(p.configured(), codeRestartFailed, "Xray 启动后没有恢复正常："+err.Error())
+		p.fail(p.keys, codeRestartFailed, "Xray 启动后没有恢复正常："+err.Error())
 		if started != nil {
 			m.restarted = repair{config: string(d.encode()), process: started.id}
 		}
 		return false
+	}
+	return true
+}
+
+// countBeforeStop takes in what Xray carried since the last minute, which goes
+// with its process. One that does not answer cannot say; but with the counts
+// not on disk it is not stopped, and the keys say so.
+func (m *Module) countBeforeStop(ctx context.Context, p *pass, keys map[string]bool) bool {
+	err := m.traffic.collect(ctx, m.read)
+	if errors.As(err, new(saveError)) {
+		slog.Error("Xray is not restarted", "error", err.Error())
+		p.fail(keys, codeApplyFailed, "写不了流量计数文件")
+		return false
+	}
+	if err != nil {
+		slog.Warn("the last traffic before a restart is not counted", "error", err.Error())
 	}
 	return true
 }

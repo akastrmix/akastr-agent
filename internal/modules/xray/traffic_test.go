@@ -414,10 +414,7 @@ func TestStatusSaysHowXrayIs(t *testing.T) {
 		if s.Reason != nil {
 			reason = *s.Reason
 		}
-		return fmt.Sprint(s.State, " ", reason, " ", s.StartedAt != nil, " ", s.Version != nil && *s.Version == "26.12.31")
-	}
-	if err := os.WriteFile(filepath.Join(n.m.programDir(), "release.json"), []byte(`{"xray_version":"26.12.31"}`), 0o600); err != nil {
-		t.Fatal(err)
+		return fmt.Sprint(s.State, " ", reason, " ", s.StartedAt != nil, " ", s.Version != nil && *s.Version == "26.12.22")
 	}
 	n.words = "Failed to start: main: port in use by " + testKey
 	if got := say(n.report()); got != "failed Xray 没有在运行（port in use by ***） false false" {

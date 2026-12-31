@@ -29,6 +29,10 @@ type Module struct {
 	host    host
 	control control
 	traffic *traffic
+	// memory outlives the Agent; only Apply uses it.
+	memory    *memory
+	programs  *programs
+	downloads *downloads
 	// share lets Xray read a file the Agent wrote.
 	share      func(path string) error
 	verifyWait time.Duration
@@ -59,8 +63,12 @@ var _ module.Desired = (*Module)(nil)
 
 // New keeps the module's own state in dir.
 func New(paths layout.Xray, dir string) *Module {
-	return &Module{traffic: openTraffic(dir), paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray,
-		verifyWait: verifyWait, wake: make(chan struct{}, 1)}
+	programs := newPrograms(paths)
+	return &Module{
+		paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray,
+		traffic: openTraffic(dir), memory: openMemory(dir), programs: programs, downloads: &downloads{programs: programs, kick: make(chan struct{}, 1)},
+		verifyWait: verifyWait, wake: make(chan struct{}, 1),
+	}
 }
 
 func (m *Module) explain(reason string) {

@@ -43,9 +43,11 @@ type node struct {
 	ignored map[string]bool
 	// deaf stops the control socket from answering.
 	deaf bool
-	// broken programs exit at once when started.
+	// broken versions exit at once when started.
 	broken map[string]bool
 	words  string
+	// source is where releases are downloaded from.
+	source string
 }
 
 func newNode(t *testing.T) *node {
@@ -57,6 +59,9 @@ func newNode(t *testing.T) *node {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(n.paths.ProgramDir(), "a", releaseFile), []byte(firstRelease), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Symlink("a", filepath.Join(n.paths.ProgramDir(), currentDir)); err != nil {
 		t.Fatal(err)
@@ -70,6 +75,7 @@ func (n *node) agent() {
 	n.m = New(n.paths, n.dir)
 	n.m.host, n.m.control, n.m.verifyWait = n, n, 10*time.Millisecond
 	n.m.share = func(string) error { return nil }
+	n.useMirror()
 }
 
 // apply runs one pass and returns the codes as "key code" lines.
@@ -144,8 +150,8 @@ func (n *node) start(context.Context) error {
 	if err != nil {
 		return err
 	}
-	dir := n.m.programDir()
-	if n.broken[filepath.Base(dir)] {
+	dir := n.m.programs.current()
+	if r, _ := releaseIn(dir); n.broken[r.XrayVersion] {
 		return nil
 	}
 	n.carried = map[string]usage{}

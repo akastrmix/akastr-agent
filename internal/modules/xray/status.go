@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -119,8 +117,8 @@ func (s *Status) read(ctx context.Context) ([]byte, error) {
 	}
 	if running != nil {
 		report.StartedAt = &running.startedAt
-		if version := programVersion(running.program); version != "" {
-			report.Version = &version
+		if r, whole := releaseIn(running.program); whole {
+			report.Version = &r.XrayVersion
 		}
 	}
 	if reason = shorten(mask(reason, s.m.stored().document), maxReason); reason != "" {
@@ -148,15 +146,4 @@ func ownedConnections(c ledger.Connections) connections {
 	}
 	slices.SortFunc(out.Clients, func(a, b clientConnections) int { return strings.Compare(a.Email, b.Email) })
 	return out
-}
-
-// programVersion is the Xray version in a program directory, as the release
-// that filled it was named.
-func programVersion(dir string) string {
-	raw, err := os.ReadFile(filepath.Join(dir, "release.json"))
-	var r release
-	if err != nil || json.Unmarshal(raw, &r) != nil {
-		return ""
-	}
-	return r.XrayVersion
 }

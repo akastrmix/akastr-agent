@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -16,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +79,9 @@ func newMachine(t *testing.T) *machine {
 				t.Fatalf("%v %s", err, out)
 			}
 		}
+	}
+	if err := os.WriteFile(filepath.Join(h.paths.ProgramDir(), "a", releaseFile), []byte(firstRelease), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Symlink("a", filepath.Join(h.paths.ProgramDir(), currentDir)); err != nil {
 		t.Fatal(err)
@@ -307,8 +312,8 @@ func fetch(client *http.Client, url string, body int) (int, error) {
 	return int(n), err
 }
 
-// download keeps a connection open and reports when it is cut.
-func download(t *testing.T, client *http.Client, url string) <-chan struct{} {
+// longDownload keeps a connection open and reports when it is cut.
+func longDownload(t *testing.T, client *http.Client, url string) <-chan struct{} {
 	t.Helper()
 	client.Timeout = 0
 	response, err := client.Get(url + "/stream")
@@ -373,7 +378,7 @@ func TestRealXrayServesAndCutsOff(t *testing.T) {
 		t.Errorf("forward: %d bytes, %v", n, err)
 	}
 
-	hers, his, carols := download(t, through(t, "127.0.0.1:2001", nil), web), download(t, through(t, "127.0.0.1:2002", nil), web), download(t, through(t, "127.0.0.1:2003", nil), web)
+	hers, his, carols := longDownload(t, through(t, "127.0.0.1:2001", nil), web), longDownload(t, through(t, "127.0.0.1:2002", nil), web), longDownload(t, through(t, "127.0.0.1:2003", nil), web)
 	before, _ := h.process(t.Context())
 	// Alice expires while the owner's new rule is wrong.
 	expired := with(given, inA, reality(strings.Replace(alice, `"enabled":true`, `"enabled":false`, 1)+","+bob),
@@ -424,7 +429,7 @@ func TestRealXrayAPI(t *testing.T) {
 	bad := h.m.stored().document
 	bad.Inbounds[0].Stream.Reality.PrivateKey = "short-key"
 	var refused invalid
-	if err := x.test(t.Context(), h.m.programDir(), bad.forTest()); err == nil || !strings.Contains(err.Error(), "privateKey") {
+	if err := x.test(t.Context(), h.m.programs.current(), bad.forTest()); err == nil || !strings.Contains(err.Error(), "privateKey") {
 		t.Fatalf("test: %v", err)
 	} else if refused, _ = err.(invalid); strings.Contains(mask(refused.words, bad), "short-key") || strings.HasPrefix(refused.words, "main:") {
 		t.Fatalf("words %q", mask(refused.words, bad))
@@ -502,9 +507,95 @@ func TestRealXrayCounts(t *testing.T) {
 	check("the file was lost")
 
 	before := seen.total["ak-a1"].down
-	_ = download(t, through(t, "127.0.0.1:2001", nil), web)
+	_ = longDownload(t, through(t, "127.0.0.1:2001", nil), web)
 	waitFor(t, "a count that grows during the download", func() bool {
 		seen.take(report(t, h.m).Traffic)
 		return seen.total["ak-a1"].down > before+20_000
 	})
+}
+
+// The official releases themselves: from one to another and back, and home
+// again from a program that does not start.
+func TestRealXrayReleases(t *testing.T) {
+	h := newMachine(t)
+	source, other := os.Getenv("AKASTR_XRAY"), os.Getenv("AKASTR_XRAY_OTHER")
+	web := website(t)
+	customers(t, source, map[string]string{"2001": realityOut(aliceID)})
+	given := map[string]string{inA: realTarget(realityTarget("443", alice)), keyRouting: routingWith("ak-o-a", `{"domains":["geosite:china-list"],"outbound":"ak-o-a"}`)}
+	h.expect(given)
+
+	read := func(dir, name string) []byte {
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return content
+	}
+	files := map[string][]byte{"/x/v26.12.22/Xray-linux-64.zip": read(other, "xray.zip"), "/x/v27.0.0/Xray-linux-64.zip": brokenXray(t),
+		"/r/202612302203/geoip.dat": read(source, "geoip.dat"), "/r/202612302203/geosite.dat": read(source, "geosite.dat")}
+	server := httptest.NewServer(&mirror{files: files})
+	defer server.Close()
+	h.m.programs.xray, h.m.programs.rules = server.URL+"/x", server.URL+"/r"
+	target := func(version string) string {
+		return fmt.Sprintf(`{"xray_version":%q,"xray_sha256":%q,"geodata_version":"202612302203","geoip_sha256":%q,"geosite_sha256":%q,"restart_seq":0}`,
+			version, sum(files["/x/v"+version+"/Xray-linux-64.zip"]), sum(files["/r/202612302203/geoip.dat"]), sum(files["/r/202612302203/geosite.dat"]))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- h.m.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	move := func(version string) string {
+		t.Helper()
+		if codes := h.apply(with(given, keyRelease, target(version))); !strings.Contains(codes, "release:pending") {
+			t.Fatalf("codes %s", codes)
+		}
+		select {
+		case <-h.m.Wake():
+		case <-time.After(30 * time.Second):
+			t.Fatal("the download did not end")
+		}
+		return h.apply(with(given, keyRelease, target(version)))
+	}
+	seen, carried := newCloud(), 0
+	fetchAll := func() {
+		t.Helper()
+		if n, err := fetch(through(t, "127.0.0.1:2001", nil), web+"/500000", 0); err != nil || n != 500_000 {
+			t.Fatalf("%d bytes, %v", n, err)
+		}
+		carried += 500_000
+		s := report(t, h.m)
+		seen.take(s.Traffic)
+		if got := int(seen.total["ak-a1"].down); got < carried || got > carried+carried/50 {
+			t.Fatalf("Cloud has %d of %d bytes", got, carried)
+		}
+	}
+	fetchAll()
+	if codes := move("26.12.22"); codes != "" {
+		t.Fatal(codes)
+	}
+	fetchAll()
+	h.m.verifyWait = 5 * time.Second
+	if codes := move("27.0.0"); !strings.Contains(codes, "xray_rolled_back") || !strings.Contains(codes, "已换回 26.12.22") {
+		t.Fatal(codes)
+	}
+	fetchAll()
+	if s := report(t, h.m); s.State != stateRunning || s.Version == nil || *s.Version != "26.12.22" {
+		t.Fatalf("status %+v", s)
+	}
+}
+
+// brokenXray accepts every configuration and then does not run.
+func brokenXray(t *testing.T) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	z := zip.NewWriter(&archive)
+	f, err := z.Create("xray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write([]byte("#!/bin/sh\ncase \"$*\" in *-test*) exit 0;; esac\necho 'Failed to start: main: broken on purpose'\nexit 1\n"))
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archive.Bytes()
 }

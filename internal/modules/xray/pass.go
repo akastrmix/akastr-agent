@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/akastrmix/akastr-agent/internal/module"
 )
 
 // The codes Cloud knows; docs/PROTOCOL.md says what each means.
@@ -50,6 +52,9 @@ func (p *pass) fail(keys map[string]bool, code, reason string) {
 	}
 	p.because(reason)
 }
+
+// pend leaves the keys unreported until work outside Apply is done.
+func (p *pass) pend(keys map[string]bool) { p.fail(keys, module.Pending, "") }
 
 func (p *pass) because(reason string) {
 	if reason != "" && !slices.Contains(p.reasons, reason) {

@@ -25,6 +25,9 @@ const (
 
 	noRouting  = `{"default_outbound":"direct","outbounds":[],"rules":[]}`
 	noForwards = `{"forwards":[]}`
+	// firstRelease is what a test node starts out with.
+	firstRelease = `{"xray_version":"26.12.22","xray_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","geodata_version":"202612290000",` +
+		`"geoip_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","geosite_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","restart_seq":0}`
 )
 
 func realityTarget(port, users string) string {
@@ -51,7 +54,7 @@ func tunnel(email, tag string) string {
 }
 
 func raws(targets map[string]string) map[string]json.RawMessage {
-	out := map[string]json.RawMessage{keyRouting: json.RawMessage(noRouting), keyForwards: json.RawMessage(noForwards)}
+	out := map[string]json.RawMessage{keyRouting: json.RawMessage(noRouting), keyForwards: json.RawMessage(noForwards), keyRelease: json.RawMessage(firstRelease)}
 	for key, value := range targets {
 		out[key] = json.RawMessage(value)
 	}

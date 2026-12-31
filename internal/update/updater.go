@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akastrmix/akastr-agent/internal/download"
 	"github.com/akastrmix/akastr-agent/internal/identity"
 	"github.com/akastrmix/akastr-agent/internal/layout"
 	"github.com/akastrmix/akastr-agent/internal/lifecycle"
@@ -213,13 +214,16 @@ func (u *Updater) binary(ctx context.Context, target Target, slotBinary string) 
 	}
 	client := u.Download
 	if client == nil {
-		// Each attempt's pool is its own; an interrupted redirect chain would
-		// otherwise leave the earlier hop's connection idle until the server drops it.
-		client = downloadClient()
+		client = download.Client()
 		defer client.CloseIdleConnections()
 	}
-	return download(ctx, client, target.BinaryURL, "Akastr-Agent/"+u.Version,
-		partialPath(u.Layout.UpdateDir(), target.BinarySHA256), target.BinarySHA256)
+	file := download.File{URL: target.BinaryURL, UserAgent: "Akastr-Agent/" + u.Version, SHA256: target.BinarySHA256, Limit: maxBinaryBytes}
+	download.KeepOnly(u.Layout.UpdateDir(), file)
+	if err := download.Fetch(ctx, client, file, u.Layout.UpdateDir()); err != nil {
+		return nil, err
+	}
+	defer os.Remove(file.Path(u.Layout.UpdateDir()))
+	return os.ReadFile(file.Path(u.Layout.UpdateDir()))
 }
 
 func (u *Updater) logger() *slog.Logger {

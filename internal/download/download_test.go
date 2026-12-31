@@ -1,13 +1,17 @@
-package update
+package download
 
 import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,22 +34,36 @@ func TestInterruptedDownloadResumesFromKeptBytes(t *testing.T) {
 		http.ServeContent(w, r, "agent", time.Time{}, bytes.NewReader(binary))
 	}))
 	defer server.Close()
-	partial := partialPath(t.TempDir(), digest(binary))
+	sum := sha256.Sum256(binary)
+	file, dir := File{URL: server.URL, UserAgent: "test", SHA256: hex.EncodeToString(sum[:]), Limit: 1 << 20}, t.TempDir()
 
-	if _, err := download(context.Background(), server.Client(), server.URL, "test", partial, digest(binary)); err == nil {
+	if err := Fetch(context.Background(), server.Client(), file, dir); err == nil {
 		t.Fatal("an interrupted download succeeded")
 	}
-	if info, err := os.Stat(partial); err != nil || info.Size() != int64(half) {
+	if info, err := os.Stat(file.Path(dir)); err != nil || info.Size() != int64(half) {
 		t.Fatalf("kept bytes %v %v", info, err)
 	}
-	got, err := download(context.Background(), server.Client(), server.URL, "test", partial, digest(binary))
-	if err != nil || !bytes.Equal(got, binary) {
+	KeepOnly(dir, file)
+	if err := Fetch(context.Background(), server.Client(), file, dir); err != nil {
+		t.Fatalf("resumed download: %v", err)
+	}
+	if got, err := os.ReadFile(file.Path(dir)); err != nil || !bytes.Equal(got, binary) {
 		t.Fatalf("resumed download: %v", err)
 	}
 	if ranges[1] != "bytes="+strconv.Itoa(half)+"-" {
 		t.Fatalf("second request asked for %q", ranges[1])
 	}
-	if _, err := os.Stat(partial); !os.IsNotExist(err) {
-		t.Fatal("finished download left its partial file")
+
+	// Anything else under the same name must never be run, nor continued.
+	file.SHA256 = strings.Repeat("0", 64)
+	if err := Fetch(context.Background(), server.Client(), file, dir); !errors.Is(err, ErrDigest) {
+		t.Fatalf("another file: %v", err)
+	}
+	if _, err := os.Stat(file.Path(dir)); !os.IsNotExist(err) {
+		t.Fatal("a file with another digest was kept")
+	}
+	KeepOnly(dir)
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Fatalf("left %v", left)
 	}
 }

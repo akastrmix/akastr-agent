@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akastrmix/akastr-agent/internal/layout"
@@ -38,10 +39,14 @@ func (m *Module) signal() {
 	}
 }
 
-// Run watches the ports a pass found taken while no Xray runs, such as those
-// of an x-ui the owner is about to stop. When the Agent stops it counts once
-// more: a machine shutting down stops Xray next.
+// Run downloads the releases that passes ask for and watches the ports they
+// found taken while no Xray runs, such as those of an x-ui the owner is about
+// to stop. When the Agent stops it counts once more: a machine shutting down
+// stops Xray next.
 func (m *Module) Run(ctx context.Context) error {
+	var fetching sync.WaitGroup
+	defer fetching.Wait()
+	fetching.Go(func() { m.downloads.run(ctx, m.signal) })
 	ticker := time.NewTicker(portPoll)
 	defer ticker.Stop()
 	for {
