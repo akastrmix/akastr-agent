@@ -1,48 +1,48 @@
-// Package accesslog reads the access log of the Xray that 3x-ui runs and
-// passes on, line by line, who a connection Xray accepted belongs to and what
-// it asked for. A connection is known there by the inbound port it arrived on
+// Package accesslog reads the access log of the Agent's own Xray and passes
+// on, line by line, who a connection Xray accepted belongs to and what it
+// asked for. A connection is known there by the inbound port it arrived on
 // and the client address and port Xray accepted it from; behind a relay that
-// is the relay's address, one per relayed connection. A line names its
-// inbound by tag, which the panel's inbounds turn into a port: 3x-ui adds an
-// inbound to the running Xray without rewriting the configuration Xray
-// started with. The package keeps no connections: internal/xray/ledger
-// matches the lines to the kernel's.
+// is the relay's address, one per relayed connection. The Agent wrote the
+// inbound's tag, which says the port (internal/xray, InboundTag). The package
+// keeps no connections: internal/xray/ledger matches the lines to the
+// kernel's.
 //
-// 3x-ui appends the log to a copy and truncates it in place, hourly or every
-// ten seconds while a client exceeds its IP limit, and Xray appends, so the
-// file starts again at zero. The lines not read before a truncation are read
-// back from the copy.
+// The log holds what customers visit and grows without end, so the package
+// also rotates it: it renames the file, has Xray open the log again, and
+// removes the renamed file once it has read all of it.
 package accesslog
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"net/netip"
-	"strings"
+	"os"
 	"sync"
 	"time"
 
-	"github.com/akastrmix/akastr-agent/internal/panel"
+	"github.com/akastrmix/akastr-agent/internal/xray"
 )
 
 const (
 	// A new connection is limited only once its line is read, so the log is
-	// read often; a read with nothing new costs one stat.
+	// read often; a read with nothing new costs one read call.
 	pollInterval = 250 * time.Millisecond
-	locateEvery  = 5 * time.Minute
-	locateRetry  = 10 * time.Second
-	// A line naming an inbound the panel did not list rereads the list at most
-	// this often; a tag the panel still lacks waits for the next scheduled read.
-	relistEvery = 10 * time.Second
-	listTimeout = 10 * time.Second
 	// A line read while following the log is at most this old. A line that
 	// seems older, or later than now, was stamped on another clock or in
 	// another time zone, and counts as written when it was read.
 	maxDelay = time.Minute
-	// persistentCopy is where 3x-ui appends the log before truncating it.
-	persistentCopy = "/var/log/x-ui/3xipl-ap.log"
+	// rotateAt is a few days of a quiet node and some hours of a busy one.
+	// What an Agent finds on starting is how it knows whose the open
+	// connections are, so it is several times what is read then.
+	rotateAt = 32 << 20
+	// Xray opens the log again while a last line may still be on its way into
+	// the renamed file, which goes once it has been quiet this long.
+	settled     = 2 * time.Second
+	reopenEvery = 10 * time.Second
+	reopenLimit = 5 * time.Second
+	// oldSuffix names the renamed file.
+	oldSuffix = ".old"
 )
 
 // Conn is a connection as the access log names it: the inbound port it
@@ -71,8 +71,8 @@ type Line struct {
 	// inbound that takes TCP.
 	TCP bool
 	// UDP is set when the line may belong to a UDP flow rather than a TCP
-	// connection: the inbound takes UDP. The log does not say which a line of
-	// an inbound that takes both is for, so the ledger leaves out such an
+	// connection: the inbound takes UDP. Which a line of an inbound that takes
+	// both is for is not told apart, so the ledger leaves out such an
 	// inbound's backlog: as a TCP line an old one could give a connection open
 	// on opening the log to another user's UDP flow from the same relay
 	// address, and as a UDP flow it would stay limited for hours.
@@ -86,62 +86,43 @@ type Line struct {
 
 // Dest is where a request asked to go. Host is empty when the line did not
 // say in a form this package reads; Network is "tcp" or "udp", or empty when
-// the line does not say, as Shadowsocks 2022 lines never do.
+// the line does not say, as Shadowsocks 2022 lines of older releases.
 type Dest struct {
 	Network, Host string
 	Port          uint16
 }
 
-// Inbounds lists the panel's inbounds.
-type Inbounds func(context.Context) ([]panel.Inbound, error)
-
-// inbound is what a tag stands for.
-type inbound struct {
-	port uint16
-	// tcp and udp are how clients can reach the inbound. The kernel's TCP
-	// table does not show UDP.
-	tcp, udp bool
-}
-
-// index maps each inbound's tag to its port and how clients reach it: by its
-// protocol, the network of its transport, and the networks its settings name,
-// such as Shadowsocks' "tcp,udp".
-func index(list []panel.Inbound) map[string]inbound {
-	inbounds := map[string]inbound{}
-	for _, ib := range list {
-		if ib.Tag == "" || ib.Port <= 0 || ib.Port > 65535 {
-			continue
-		}
-		var settings, stream struct {
-			Network string `json:"network"`
-		}
-		_ = json.Unmarshal([]byte(ib.Settings), &settings)
-		_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
-		udpOnly := strings.HasPrefix(ib.Protocol, "hysteria") || stream.Network == "kcp" || stream.Network == "quic"
-		tcp, udp := !udpOnly, udpOnly
-		if settings.Network != "" && !udpOnly {
-			tcp, udp = strings.Contains(settings.Network, "tcp"), strings.Contains(settings.Network, "udp")
-		}
-		inbounds[ib.Tag] = inbound{port: uint16(ib.Port), tcp: tcp, udp: udp}
-	}
-	return inbounds
-}
-
 // Log follows the access log.
 type Log struct {
-	proc, copy string
-	list       Inbounds
+	path string
+	// reopen has Xray close the log and open it again by its path.
+	reopen func(context.Context) error
+	// blackholes are the tags of the outbounds that drop what they are sent.
+	blackholes func() map[string]bool
 	now        func() time.Time
+	rotateAt   int64
 
 	mu  sync.Mutex
 	err error
+
+	// The rest is Run's own. started is set once the files found on starting
+	// were opened: whatever appears later holds no old lines.
+	started      bool
+	current, old *follower
+	// reopened is when Xray was told to open the log again since current was
+	// renamed to old, zero until then; retry is when to tell it again.
+	reopened, retry time.Time
+	quiet           time.Time
 }
 
-func New(list Inbounds) *Log { return newLog("/proc", persistentCopy, list) }
-
-func newLog(proc, copy string, list Inbounds) *Log {
-	return &Log{proc: proc, copy: copy, list: list, now: time.Now, err: errors.New("xray access log not read yet")}
+func New(path string, reopen func(context.Context) error, blackholes func() map[string]bool) *Log {
+	return &Log{path: path, reopen: reopen, blackholes: blackholes, now: time.Now, rotateAt: rotateAt,
+		err: errors.New("xray access log not read yet")}
 }
+
+// RotateAt changes the size at which the log is rotated, for tests; call it
+// before Run.
+func (l *Log) RotateAt(size int64) { l.rotateAt = size }
 
 // Err reports why the log is not being followed, or nil while it is.
 func (l *Log) Err() error {
@@ -157,79 +138,19 @@ func (l *Log) setErr(err error) {
 }
 
 // Run follows the log until ctx ends and passes each poll's lines to emit, in
-// the order they were written. On opening the log it first passes the lines
-// already there, starting with the end of 3x-ui's copy. Losing the log is
-// not fatal: Err says why until the log is found again.
+// the order they were written. On starting it first passes the lines already
+// there, those of a renamed file not removed yet first. Losing the log is not
+// fatal: Err says why until it can be read again.
 func (l *Log) Run(ctx context.Context, emit func([]Line)) error {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
-	var f *follower
-	defer func() { f.close() }()
-	var inbounds map[string]inbound
-	var blackholes map[string]bool
-	// unlisted holds the tags of lines the panel did not list when asked.
-	unlisted := map[string]bool{}
-	var locateAt, relistAt time.Time
+	defer func() { l.current.close(); l.old.close() }()
 	for {
-		now := l.now()
-		if !now.Before(locateAt) {
-			found, err := locate(l.proc)
-			if err == nil {
-				// The lines already in the log are read on opening it, so the
-				// inbounds must be known first; later a failed read keeps them.
-				if found, listErr := l.inbounds(ctx); listErr == nil {
-					inbounds, unlisted = found, map[string]bool{}
-				} else if inbounds == nil {
-					err = fmt.Errorf("3x-ui inbounds unavailable: %w", listErr)
-				}
-			}
-			switch {
-			case err != nil:
-				f.close()
-				f = nil
-				l.setErr(err)
-			case f == nil || f.path != found.log:
-				f.close()
-				f = &follower{path: found.log, copy: l.copy}
-			}
-			if err == nil {
-				blackholes = found.blackholes
-			}
-			locateAt = now.Add(locateEvery)
-			if f == nil {
-				locateAt = now.Add(locateRetry)
-			}
+		lines, err := l.poll(ctx)
+		if len(lines) > 0 {
+			emit(lines)
 		}
-		if f != nil {
-			var entries []entry
-			err := f.poll(func(raw []byte, backlog bool) {
-				if e, ok := parse(raw); ok {
-					e.backlog = backlog
-					entries = append(entries, e)
-				}
-			})
-			// An inbound added since the last read would lose its first lines,
-			// and a long connection logs only once.
-			if unknown(entries, inbounds, unlisted) && !now.Before(relistAt) {
-				if found, err := l.inbounds(ctx); err == nil {
-					inbounds = found
-					for _, e := range entries {
-						if _, listed := inbounds[e.tag]; !listed {
-							unlisted[e.tag] = true
-						}
-					}
-				}
-				relistAt = now.Add(relistEvery)
-			}
-			if lines := l.lines(entries, inbounds, blackholes); len(lines) > 0 {
-				emit(lines)
-			}
-			l.setErr(err)
-			if err != nil {
-				f.close()
-				f, locateAt = nil, now.Add(locateRetry)
-			}
-		}
+		l.setErr(err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -238,34 +159,102 @@ func (l *Log) Run(ctx context.Context, emit func([]Line)) error {
 	}
 }
 
-func (l *Log) inbounds(ctx context.Context) (map[string]inbound, error) {
-	ctx, cancel := context.WithTimeout(ctx, listTimeout)
-	defer cancel()
-	list, err := l.list(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return index(list), nil
-}
-
-// unknown reports whether a line names an inbound neither listed nor found
-// missing from the panel.
-func unknown(entries []entry, inbounds map[string]inbound, unlisted map[string]bool) bool {
-	for _, e := range entries {
-		if _, found := inbounds[e.tag]; !found && !unlisted[e.tag] {
-			return true
+func (l *Log) poll(ctx context.Context) ([]Line, error) {
+	if !l.started {
+		if old, err := follow(l.path+oldSuffix, true); err == nil {
+			l.old = old
 		}
 	}
-	return false
+	if l.current != nil && l.current.replaced(l.path) {
+		// Someone removed the log: Xray soon writes a new one.
+		l.current.close()
+		l.current = nil
+	}
+	var openErr error
+	if l.current == nil {
+		if l.current, openErr = follow(l.path, !l.started); openErr != nil {
+			l.current = nil
+		}
+	}
+	l.started = true
+
+	var entries []entry
+	take := func(raw []byte, backlog bool) {
+		if e, ok := parse(raw); ok {
+			e.backlog = backlog
+			entries = append(entries, e)
+		}
+	}
+	var failed []error
+	if l.old != nil {
+		more, err := l.old.poll(take)
+		failed = append(failed, err)
+		l.finishOld(ctx, more)
+	}
+	if l.current != nil {
+		_, err := l.current.poll(take)
+		failed = append(failed, err)
+		if l.old == nil && l.current.off >= l.rotateAt {
+			l.rotate()
+		}
+	} else if l.old == nil {
+		failed = append(failed, openErr)
+	}
+	return l.lines(entries), errors.Join(failed...)
 }
 
-// lines passes on the entries of inbounds the panel lists.
-func (l *Log) lines(entries []entry, inbounds map[string]inbound, blackholes map[string]bool) []Line {
+// rotate renames the log. Xray goes on writing to the renamed file until
+// finishOld has it open the log again.
+func (l *Log) rotate() {
+	if err := os.Rename(l.path, l.path+oldSuffix); err != nil {
+		slog.Warn("Xray access log not rotated", "error", err.Error())
+		return
+	}
+	l.old, l.current = l.current, nil
+	l.reopened, l.retry = time.Time{}, time.Time{}
+}
+
+// finishOld has Xray open the log again and removes the renamed file once
+// nothing more is written to it. An Agent that starts with one does not know
+// how far the last one got, so it does all of it again.
+func (l *Log) finishOld(ctx context.Context, more bool) {
 	now := l.now()
+	if l.reopened.IsZero() {
+		if now.Before(l.retry) {
+			return
+		}
+		limited, cancel := context.WithTimeout(ctx, reopenLimit)
+		defer cancel()
+		if err := l.reopen(limited); err != nil {
+			l.retry = now.Add(reopenEvery)
+			return
+		}
+		l.reopened, l.quiet = now, now
+		return
+	}
+	if more {
+		l.quiet = now
+	}
+	if now.Sub(l.quiet) < settled {
+		return
+	}
+	if err := os.Remove(l.path + oldSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("rotated Xray access log not removed", "error", err.Error())
+	}
+	l.old.close()
+	l.old = nil
+}
+
+// lines passes on the entries of inbounds whose tag the Agent wrote.
+func (l *Log) lines(entries []entry) []Line {
+	if len(entries) == 0 {
+		return nil
+	}
+	now, blackholes := l.now(), l.blackholes()
 	out := make([]Line, 0, len(entries))
 	for _, e := range entries {
-		ib, found := inbounds[e.tag]
-		if !found {
+		tag, ok := xray.ParseInboundTag(e.tag)
+		if !ok {
 			continue
 		}
 		at := e.at
@@ -275,8 +264,8 @@ func (l *Log) lines(entries []entry, inbounds map[string]inbound, blackholes map
 		case !e.backlog && (at.After(now) || now.Sub(at) > maxDelay):
 			at = now
 		}
-		out = append(out, Line{Conn: Conn{ib.port, e.addr}, Email: e.email, At: at, Written: e.at, Backlog: e.backlog,
-			TCP: ib.tcp, UDP: ib.udp, Dest: e.dest, Outbound: e.outbound, Blocked: blackholes[e.outbound]})
+		out = append(out, Line{Conn: Conn{tag.Port, e.addr}, Email: e.email, At: at, Written: e.at, Backlog: e.backlog,
+			TCP: tag.TCP, UDP: tag.UDP, Dest: e.dest, Outbound: e.outbound, Blocked: blackholes[e.outbound]})
 	}
 	return out
 }

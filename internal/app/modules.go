@@ -90,12 +90,12 @@ func parseModules(sections map[string]json.RawMessage) (modules, error) {
 	if m.changeIP != nil && m.ipWatch == nil {
 		return modules{}, errors.New("module changeip requires ip_watch")
 	}
-	// Users and requests are found through the access log of the 3x-ui Xray.
-	if m.rateLimit != nil && m.xui == nil {
-		return modules{}, errors.New("module rate_limit requires xui")
+	// Users and requests are found through Xray's access log.
+	if m.rateLimit != nil && m.xray == nil {
+		return modules{}, errors.New("module rate_limit requires xray")
 	}
-	if m.records != nil && m.xui == nil {
-		return modules{}, errors.New("module connection_records requires xui")
+	if m.records != nil && m.xray == nil {
+		return modules{}, errors.New("module connection_records requires xray")
 	}
 	// Routing is written into the 3x-ui panel's Xray template.
 	if m.routing != nil && m.xui == nil {
@@ -196,9 +196,17 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 			runtime.desired.Add(routing.Name, routing.New(client))
 			runtime.reporters = append(runtime.reporters, routing.NewHealth(checks))
 		}
+		runtime.reporters = append(runtime.reporters, xui.NewSnapshots(panel, func() ledger.Connections {
+			return ledger.Connections{Log: errors.New("only the xray module's log is read")}
+		}), xui.NewBackup(client, reduceTemplate))
+	}
+	if m.xray != nil {
+		service := xray.New(paths.Xray, paths.ModuleDir(xray.Name))
+		runtime.desired.Add(xray.Name, service)
+		runtime.workers = append(runtime.workers, service)
 		// The log is read once, and one account of the connections serves the
-		// snapshot's connection counts, the limiter and the connection records.
-		log := accesslog.New(client.Inbounds)
+		// status's connection counts, the limiter and the connection records.
+		log := accesslog.New(paths.Xray.AccessLog(), service.ReopenLog, service.Blackholes)
 		var lines ledger.Log = log
 		var ended func(ledger.Ended)
 		if m.records != nil {
@@ -208,21 +216,12 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 		connections := ledger.New(lines, ended)
 		runtime.workers = append(runtime.workers, connections)
-		runtime.reporters = append(runtime.reporters, xui.NewSnapshots(panel, connections.Connections),
-			xui.NewBackup(client, reduceTemplate))
+		runtime.reporters = append(runtime.reporters, xray.NewStatus(service, connections.Connections))
 		if m.rateLimit != nil {
 			limiter := ratelimit.New(connections)
 			runtime.desired.Add(ratelimit.Name, limiter)
 			runtime.workers = append(runtime.workers, limiter)
 		}
-	}
-	if m.xray != nil {
-		service := xray.New(paths.Xray, paths.ModuleDir(xray.Name))
-		runtime.desired.Add(xray.Name, service)
-		runtime.workers = append(runtime.workers, service)
-		runtime.reporters = append(runtime.reporters, xray.NewStatus(service, func() ledger.Connections {
-			return ledger.Connections{Log: errors.New("the access log is not read yet")}
-		}))
 	}
 	if m.firewall != nil {
 		filter, err := firewall.New(paths.ModuleDir(firewall.Name), m.controlEndpoint)

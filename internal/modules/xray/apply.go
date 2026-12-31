@@ -35,7 +35,10 @@ func (m *Module) Apply(ctx context.Context, raw map[string]json.RawMessage) (map
 	m.wait(nil)
 	stored := m.stored()
 	documents := []document{stored.document}
-	defer func() { m.explain(p.reason(documents...)) }()
+	defer func() {
+		m.explain(p.reason(documents...))
+		m.know(m.stored().document)
+	}()
 	if !m.host.installed() {
 		p.fail(p.keys, codeNotInstalled, "节点上没有 Xray 服务或它的目录，请重跑安装命令")
 		return p.result()

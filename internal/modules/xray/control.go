@@ -53,6 +53,8 @@ type control interface {
 	// replaceRules swaps the whole table at once: a connection meets the old
 	// one or the new one, never an empty one.
 	replaceRules(ctx context.Context, routing routingObject) error
+	// reopenLog has Xray close its logs and open them again by their paths.
+	reopenLog(ctx context.Context) error
 }
 
 // cli runs the official program: `xray run -test`, and `xray api` against the
@@ -232,6 +234,11 @@ func (c cli) addOutbounds(ctx context.Context, outbounds []xrayObject) error {
 
 func (c cli) replaceRules(ctx context.Context, routing routingObject) error {
 	return c.send(ctx, map[string]any{"routing": routing}, "adrules")
+}
+
+func (c cli) reopenLog(ctx context.Context) error {
+	_, err := c.api(ctx, nil, "restartlogger")
+	return err
 }
 
 // The removing commands read stdin when given no name.

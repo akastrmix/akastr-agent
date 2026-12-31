@@ -334,6 +334,20 @@ func (d document) fixed() string {
 	return string(raw)
 }
 
+func (d document) blackholes() map[string]bool {
+	tags := map[string]bool{}
+	for _, raw := range d.Outbounds {
+		var o struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+		}
+		if json.Unmarshal(raw, &o) == nil && o.Protocol == "blackhole" {
+			tags[o.Tag] = true
+		}
+	}
+	return tags
+}
+
 // forTest is the configuration without its log: testing opens the log files,
 // and as root would create them where Xray's own user cannot write.
 func (d document) forTest() document {

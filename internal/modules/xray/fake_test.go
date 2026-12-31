@@ -234,6 +234,8 @@ func (n *node) use(email string, up, down int64) bool {
 	return false
 }
 
+func (n *node) reopenLog(context.Context) error { return nil }
+
 func (n *node) did(command, what string) bool {
 	n.log = append(n.log, command+" "+what)
 	return !n.ignored[command]

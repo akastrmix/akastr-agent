@@ -1,5 +1,5 @@
 // Package ledger keeps the one account of the connections to the Xray that
-// 3x-ui runs. The kernel says which TCP connections exist and what each has
+// Agent runs. The kernel says which TCP connections exist and what each has
 // carried; the access log says whose each one is. A connection is bound to
 // its user when a line names it unambiguously, and stays bound until it
 // closes. A line names a connection by inbound port and client address only,

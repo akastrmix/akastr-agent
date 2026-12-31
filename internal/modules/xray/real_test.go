@@ -30,6 +30,8 @@ import (
 	"golang.org/x/net/proxy"
 
 	"github.com/akastrmix/akastr-agent/internal/layout"
+	"github.com/akastrmix/akastr-agent/internal/xray/accesslog"
+	"github.com/akastrmix/akastr-agent/internal/xray/ledger"
 )
 
 // These tests run the official Xray, which needs what an ordinary test run
@@ -598,4 +600,83 @@ func brokenXray(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return archive.Bytes()
+}
+
+// Under load, with the log rotated meanwhile: every request has its line,
+// once, and the ledger knows whose the open connections are. A line
+// lost leaves a customer uncounted, one read twice is an audit record made up.
+func TestRealXrayLogRotation(t *testing.T) {
+	h := newMachine(t)
+	web := website(t)
+	customers(t, os.Getenv("AKASTR_XRAY"), map[string]string{"2001": realityOut(aliceID), "2003": ssOut(psk + ":" + psk1)})
+	h.expect(map[string]string{inA: realTarget(realityTarget("443", alice)), inB: ssTarget("8443", "tcp,udp", carolS)})
+
+	var mu sync.Mutex
+	lines, reopened := map[string]int{}, 0
+	access := accesslog.New(h.paths.AccessLog(), func(ctx context.Context) error {
+		err := h.m.ReopenLog(ctx)
+		mu.Lock()
+		defer mu.Unlock()
+		if err == nil {
+			reopened++
+		}
+		return err
+	}, h.m.Blackholes)
+	access.RotateAt(4 << 10)
+	connections := ledger.New(alsoCount{access, func(batch []accesslog.Line) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, line := range batch {
+			lines[line.Email]++
+		}
+	}}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- connections.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	open := longDownload(t, through(t, "127.0.0.1:2001", nil), web)
+	const each, workers = 150, 4
+	var wg sync.WaitGroup
+	for n := range workers {
+		port := []string{"2001", "2003"}[n%2]
+		wg.Go(func() {
+			client := through(t, "127.0.0.1:"+port, nil)
+			for range each {
+				if _, err := fetch(client, web+"/10", 0); err != nil {
+					t.Error(err)
+					return
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		})
+	}
+	wg.Wait()
+	count := func() (a, c int) { mu.Lock(); defer mu.Unlock(); return lines["ak-a1"], lines["ak-c3"] }
+	time.Sleep(time.Second)
+	// Xray itself may drop the one line it is about to write when told to
+	// open the log again (3 in 192 times under more load than this).
+	a, c := count()
+	if want := each * workers / 2; a > want+1 || c > want || a+c < 2*want {
+		t.Errorf("%d and %d lines for %d and %d requests", a, c, want+1, want)
+	}
+	if reopened < 2 {
+		t.Errorf("rotated only %d times", reopened)
+	}
+	if isCut(open, 0) {
+		t.Error("a rotation cut a connection")
+	}
+	if users := connections.Connections().Users; users["ak-a1"] < 1 {
+		t.Errorf("open connections %v", users)
+	}
+}
+
+// alsoCount shows each batch of lines on its way to the ledger.
+type alsoCount struct {
+	*accesslog.Log
+	see func([]accesslog.Line)
+}
+
+func (a alsoCount) Run(ctx context.Context, emit func([]accesslog.Line)) error {
+	return a.Log.Run(ctx, func(lines []accesslog.Line) { a.see(lines); emit(lines) })
 }

@@ -6,6 +6,7 @@
 package xray
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"time"
@@ -57,6 +58,8 @@ type Module struct {
 	waiting []listenPort
 	// reason is why targets are not in effect, as of the last pass.
 	reason string
+	// blackholes are the tags of the outbounds that drop what they are sent.
+	blackholes map[string]bool
 }
 
 var _ module.Desired = (*Module)(nil)
@@ -64,11 +67,31 @@ var _ module.Desired = (*Module)(nil)
 // New keeps the module's own state in dir.
 func New(paths layout.Xray, dir string) *Module {
 	programs := newPrograms(paths)
-	return &Module{
+	m := &Module{
 		paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray,
 		traffic: openTraffic(dir), memory: openMemory(dir), programs: programs, downloads: &downloads{programs: programs, kick: make(chan struct{}, 1)},
 		verifyWait: verifyWait, wake: make(chan struct{}, 1),
 	}
+	m.know(m.stored().document)
+	return m
+}
+
+// know takes in the configuration that is running now.
+func (m *Module) know(d document) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.blackholes = d.blackholes()
+}
+
+// ReopenLog has Xray open its access log again after the file was renamed.
+func (m *Module) ReopenLog(ctx context.Context) error { return m.control.reopenLog(ctx) }
+
+// Blackholes are the tags of the running configuration's outbounds that drop
+// what they are sent, whatever they are called.
+func (m *Module) Blackholes() map[string]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.blackholes
 }
 
 func (m *Module) explain(reason string) {
