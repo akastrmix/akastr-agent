@@ -282,7 +282,7 @@ func (s settings) rules() []xrayRule {
 }
 
 var fixedOutbounds = []xrayObject{
-	// Since 26.9 Xray tries a name's IPv6 addresses first when nothing is set.
+	// Newer releases try a name's IPv6 addresses first when nothing is set.
 	xrayObject(`{"tag":"direct","protocol":"freedom","streamSettings":{"sockopt":{"domainStrategy":"UseIPv4v6"}}}`),
 	xrayObject(`{"tag":"blocked","protocol":"blackhole"}`),
 }

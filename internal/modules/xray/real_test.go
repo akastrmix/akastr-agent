@@ -195,7 +195,7 @@ const (
 
 // website serves size bytes at /size, endless ones at /stream, and stands in
 // for the site Reality borrows its handshake from. It is at public addresses:
-// since 26.9 Xray's freedom lets no customer reach private ones.
+// newer releases let no customer reach private ones.
 func website(t *testing.T) (plain string) {
 	t.Helper()
 	handler := handle()
@@ -772,9 +772,9 @@ func TestRealXrayTunnelAndProbes(t *testing.T) {
 }
 
 // A site with both kinds of address is reached over IPv4, for TCP and UDP
-// alike; one with only IPv6 over that. Since 26.9 Xray would start with IPv6
-// if nothing were set, and many nodes' IPv6 is not where customers expect to
-// come out.
+// alike; one with only IPv6 over that. Newer releases start with IPv6 if
+// nothing is set, and many nodes' IPv6 is not where customers expect to come
+// out.
 func TestRealXrayPrefersIPv4(t *testing.T) {
 	h := newMachine(t)
 	website(t)
