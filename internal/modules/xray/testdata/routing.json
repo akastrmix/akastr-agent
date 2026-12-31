@@ -1,0 +1,87 @@
+{
+ "inbounds": [
+  {
+   "tag": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1f4dbaf4",
+   "port": 443,
+   "protocol": "vless",
+   "settings": {
+    "decryption": "none",
+    "clients": [
+     {
+      "email": "ak-a1",
+      "id": "2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+      "flow": "xtls-rprx-vision"
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "raw",
+    "security": "reality",
+    "realitySettings": {
+     "target": "www.example.com:443",
+     "serverNames": [
+      "www.example.com"
+     ],
+     "privateKey": "sNyrGwnnKqWEA92CqDuV3EN83fCXMfmxsXz_8K3cBUc",
+     "shortIds": [
+      "6ba85179e30d4fc2",
+      ""
+     ]
+    }
+   },
+   "sniffing": {
+    "enabled": true,
+    "destOverride": [
+     "http",
+     "tls",
+     "quic"
+    ],
+    "routeOnly": true
+   }
+  }
+ ],
+ "outbounds": [
+  {
+   "protocol": "socks",
+   "settings": {
+    "address": "203.0.113.9",
+    "port": 443
+   },
+   "tag": "ak-o-jp"
+  }
+ ],
+ "rules": [
+  {
+   "ruleTag": "ak-r-c2295332-1",
+   "inboundTag": [
+    "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1f4dbaf4",
+    "1b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
+    "2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10"
+   ],
+   "domain": [
+    "geosite:cn"
+   ],
+   "outboundTag": "blocked"
+  },
+  {
+   "ruleTag": "ak-r-c2295332-2",
+   "sourceIP": [
+    "198.51.100.0/24"
+   ],
+   "ip": [
+    "geoip:private"
+   ],
+   "port": "80,443",
+   "network": "tcp",
+   "protocol": [
+    "bittorrent"
+   ],
+   "outboundTag": "ak-o-jp"
+  },
+  {
+   "ruleTag": "ak-r-c2295332-default",
+   "network": "tcp,udp",
+   "outboundTag": "ak-o-jp"
+  }
+ ]
+}

@@ -1,0 +1,40 @@
+{
+ "inbounds": [
+  {
+   "tag": "ak-f-tcp-7001-a649cebb",
+   "port": 7001,
+   "protocol": "tunnel",
+   "settings": {
+    "network": "tcp",
+    "address": "2606:4700:4700::1111",
+    "port": 443
+   }
+  },
+  {
+   "tag": "ak-f-udp-7001-aa3cf31c",
+   "port": 7001,
+   "protocol": "tunnel",
+   "settings": {
+    "network": "udp",
+    "address": "2606:4700:4700::1111",
+    "port": 53
+   }
+  }
+ ],
+ "outbounds": [],
+ "rules": [
+  {
+   "ruleTag": "ak-f-4a99e824",
+   "inboundTag": [
+    "ak-f-tcp-7001-a649cebb",
+    "ak-f-udp-7001-aa3cf31c"
+   ],
+   "outboundTag": "direct"
+  },
+  {
+   "ruleTag": "ak-r-8d532d8d-default",
+   "network": "tcp,udp",
+   "outboundTag": "direct"
+  }
+ ]
+}

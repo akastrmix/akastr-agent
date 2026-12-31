@@ -1,0 +1,26 @@
+{
+ "inbounds": [
+  {
+   "tag": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:1080:t:6b3c6d0a",
+   "port": 1080,
+   "protocol": "mixed",
+   "settings": {
+    "auth": "password",
+    "accounts": [
+     {
+      "user": "check",
+      "pass": "a \u003cpassword\u003e"
+     }
+    ]
+   }
+  }
+ ],
+ "outbounds": [],
+ "rules": [
+  {
+   "ruleTag": "ak-r-8d532d8d-default",
+   "network": "tcp,udp",
+   "outboundTag": "direct"
+  }
+ ]
+}

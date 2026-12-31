@@ -13,6 +13,7 @@
 //	  update/attempt.json         bounded candidate attempts for one target
 //	  update/<sha256>.partial     download continued between attempts
 //	  <module key>/               a module's own state (ModuleDir)
+//	/var/lib/akastr-xray/         what the Xray service runs, see Xray
 //
 // A module keeps its state in ModuleDir and pinned assets under Root;
 // internal/app passes these directories and each module names its files.
@@ -39,6 +40,7 @@ type Layout struct {
 	StateDir     string
 	// UnitFile is the systemd unit the installer writes; updates never touch it.
 	UnitFile string
+	Xray     Xray
 }
 
 func Default() Layout {
@@ -47,6 +49,11 @@ func Default() Layout {
 		IdentityFile: "/etc/akastr-agent/identity.json",
 		StateDir:     "/var/lib/akastr-agent",
 		UnitFile:     "/etc/systemd/system/akastr-agent.service",
+		Xray: Xray{
+			Dir:      "/var/lib/akastr-xray",
+			RunDir:   "/run/akastr-xray",
+			UnitFile: "/etc/systemd/system/akastr-xray.service",
+		},
 	}
 }
 

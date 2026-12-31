@@ -1,0 +1,11 @@
+{
+ "inbounds": [],
+ "outbounds": [],
+ "rules": [
+  {
+   "ruleTag": "ak-r-8d532d8d-default",
+   "network": "tcp,udp",
+   "outboundTag": "direct"
+  }
+ ]
+}

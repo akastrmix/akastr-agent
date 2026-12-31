@@ -1,0 +1,37 @@
+{
+ "inbounds": [
+  {
+   "tag": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:8443:tu:7738621f",
+   "port": 8443,
+   "protocol": "shadowsocks",
+   "settings": {
+    "method": "2022-blake3-aes-256-gcm",
+    "password": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "network": "tcp,udp",
+    "clients": [
+     {
+      "email": "ak-b1",
+      "password": "HwECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+     }
+    ]
+   },
+   "sniffing": {
+    "enabled": true,
+    "destOverride": [
+     "http",
+     "tls",
+     "quic"
+    ],
+    "routeOnly": true
+   }
+  }
+ ],
+ "outbounds": [],
+ "rules": [
+  {
+   "ruleTag": "ak-r-8d532d8d-default",
+   "network": "tcp,udp",
+   "outboundTag": "direct"
+  }
+ ]
+}

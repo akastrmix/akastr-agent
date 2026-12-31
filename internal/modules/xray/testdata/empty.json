@@ -1,0 +1,61 @@
+{
+ "log": {
+  "loglevel": "warning",
+  "access": "/var/lib/akastr-xray/log/access.log"
+ },
+ "api": {
+  "tag": "api",
+  "listen": "/run/akastr-xray/api.sock,0600",
+  "services": [
+   "HandlerService",
+   "RoutingService",
+   "StatsService",
+   "LoggerService",
+   "ObservatoryService"
+  ]
+ },
+ "stats": {},
+ "policy": {
+  "levels": {
+   "0": {
+    "statsUserUplink": true,
+    "statsUserDownlink": true
+   }
+  }
+ },
+ "observatory": {
+  "subjectSelector": [
+   "ak-o-",
+   "ak-t-"
+  ],
+  "probeURL": "https://www.google.com/generate_204",
+  "probeInterval": "5m",
+  "enableConcurrency": true
+ },
+ "inbounds": [],
+ "outbounds": [
+  {
+   "tag": "direct",
+   "protocol": "freedom",
+   "streamSettings": {
+    "sockopt": {
+     "domainStrategy": "UseIPv4v6"
+    }
+   }
+  },
+  {
+   "tag": "blocked",
+   "protocol": "blackhole"
+  }
+ ],
+ "routing": {
+  "domainStrategy": "AsIs",
+  "rules": [
+   {
+    "ruleTag": "ak-r-8d532d8d-default",
+    "network": "tcp,udp",
+    "outboundTag": "direct"
+   }
+  ]
+ }
+}
