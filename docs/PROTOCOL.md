@@ -18,19 +18,15 @@ AkastrCloud 提供 HTTPS enrollment endpoint 和仅供 Agent 主动连接的 WSS
 |---|---|---|
 | `ip_watch` | `interval_seconds`（10–300）、`ipv6` | 上报 `ip.address` 与 `changeip.unchanged` |
 | `changeip` | `provider=http_bearer` 加 `url`、`bearer_token`、可选 `source_command`；或 `provider=command` 加 `program`（不带参数运行） | 执行 `changeip.execute`；需要 `ip_watch` |
-| `socks5` | `port`、`username`、`password`（该代理的登录） | 只给 Cloud 用的配置段：Cloud 派发 IPQuality 时取出登录；Agent 不读取、不运行代理 |
 | `ipquality_runner` | 无字段（`{}`） | 执行 `ipquality.execute` |
-| `xui` | `panel_url`、`username`、`password` | 按目标状态管理本机 3x-ui 的受管客户端，上报 `xui.snapshot` 与 `xui.backup` |
-| `rate_limit` | 无字段（`{}`） | 按目标状态限制受管用户的下载；需要 `xui` |
-| `connection_records` | 无字段（`{}`） | 上报 `connection_records.batch`；需要 `xui` |
-| `routing` | 无字段（`{}`） | 按目标状态写入本机 Xray 的路由规则与出站；需要 `xui` |
+| `xray` | 无字段（`{}`） | 按目标状态运行本机的 Xray：入站、账号、出站与规则、IPv6 转发、版本；上报 `xray.status` 与 `xray.outbound_health`，回答 `xray.log`（见 [`xray`](#xray)） |
+| `rate_limit` | 无字段（`{}`） | 按目标状态限制受管用户的下载；需要 `xray` |
+| `connection_records` | 无字段（`{}`） | 上报 `connection_records.batch`；需要 `xray` |
 | `diagnostics` | 无字段（`{}`） | 回答 `diagnostics.run`：在只读沙盒里运行诊断脚本（见[诊断](#诊断)） |
 | `firewall` | 无字段（`{}`） | 按目标状态筛选发往本机的入站并做端口转发，上报 `firewall.status`；节点上须有 `/usr/sbin/nft`（见 [firewall](#firewall)） |
 | `metrics` | 无字段（`{}`） | 每分钟上报 `metrics.sample`：机器的运行状态与网卡流量计数（见[上报与回执](#上报与回执)） |
 
-`xui` 的 `panel_url` 只允许 literal loopback IP 的 HTTP(S)，包含面板 base path，不含查询、fragment 或 URL 凭据，拒绝重定向；只对回环 HTTPS 允许自签名证书。3x-ui 自带的订阅服务应关闭：链接由 Cloud 生成。
-
-Agent 只检查模块自身与技术依赖（`changeip` 需要 `ip_watch`，`rate_limit`、`connection_records` 与 `routing` 需要 `xui`）；除此之外模块可任意组合；Runner 可以有多台，由 Cloud 分配检测，每台同时只派一条。节点做什么由 Cloud 自己保存的配置决定，Agent 不再回报能力清单：Cloud 只向已按包含该模块的配置完成 hello 的节点派发它的命令。新增能力只增加一个模块键，以及它的命令类型、目标状态、上报 kind 或查询消息；配置与程序总是一起更新，旧节点收不到新模块的配置，所以不需要改协议版本；改变已有消息的含义才需要新协议版本。
+Agent 只检查模块自身与技术依赖（`changeip` 需要 `ip_watch`，`rate_limit` 与 `connection_records` 需要 `xray`）；除此之外模块可任意组合；Runner 可以有多台，由 Cloud 分配检测，每台同时只派一条。节点做什么由 Cloud 自己保存的配置决定，Agent 不再回报能力清单：Cloud 只向已按包含该模块的配置完成 hello 的节点派发它的命令。新增能力只增加一个模块键，以及它的命令类型、目标状态、上报 kind 或查询消息；配置与程序总是一起更新，旧节点收不到新模块的配置，所以不需要改协议版本；改变已有消息的含义才需要新协议版本。
 
 enrollment HTTPS 地址由 WSS 地址确定：`wss://<host>/internal/agents/ws` 对应 `https://<host>/internal/agents/enroll`。客户端不提供关闭 TLS 校验或绕过主机名校验的选项。
 
@@ -107,7 +103,7 @@ Runner 同一时间只执行一个 command，Cloud 只把检测派给空闲的 R
 
 ## 目标状态
 
-Operation 只用于不能重复执行的一次性动作。Cloud 拥有、经常变化、可以反复应用的设置（3x-ui 受管客户端、防火墙规则等）用目标状态：Cloud 按 `(module, key)` 下发完整目标，Agent 反复对齐。
+Operation 只用于不能重复执行的一次性动作。Cloud 拥有、经常变化、可以反复应用的设置（入站与账号、防火墙规则等）用目标状态：Cloud 按 `(module, key)` 下发完整目标，Agent 反复对齐。
 
 | 方向 | type | body |
 |---|---|---|
@@ -117,48 +113,128 @@ Operation 只用于不能重复执行的一次性动作。Cloud 拥有、经常�
 
 - 每次连接进入 ready，Cloud 先为每个 key 发送当前 `state.put`，再发送 `state.keys`；之后目标变化即发 `state.put`，key 集合变化时再发 `state.keys`。同一连接上的消息有序，后到的 `state.put` 取代先前的。
 - Agent 只在内存中保存目标。进程启动后，在收到某模块的第一条 `state.keys` 之前不应用该模块，避免用不完整的集合删除仍被需要的东西；`state.keys` 未列出的 key 立即退役，模块应移除它拥有、却没有任何目标指名的东西。
-- Cloud 退役一个 key 时，先下发该 key 的“空”目标（xui 为 `clients: []`），收到该版本无错误的 `state.status` 后才把它移出 `state.keys`，因此 Cloud 能确认节点上的东西已清理。
+- Cloud 退役一个 key 时，先下发该 key 的“空”目标（`xray` 的 `inbound.*` 为 `{}`），收到该版本无错误的 `state.status` 后才把它移出 `state.keys`，因此 Cloud 能确认节点上的东西已清理。
 - 未启用模块的 state 消息、格式错误的消息结束连接。模块拒绝的目标不取代该 key 原有的目标，并以 `target_invalid` 回报；该 key 此前没有可用目标时，它覆盖的东西保持原样，不当作已退役而清理。
 - Agent 在变化后约 2 秒、此后每 5 分钟以及失败后（某个 key 失败，或不属于任何 key 的清理失败）按 30 秒起、最多 5 分钟的退避重新应用，并在 `(version, error_code)` 与本会话上次发送的不同时发送 `state.status`；Cloud 只记录 version 等于当前版本的状态；version 不重复使用，所以退役前仍在途中的旧状态不会被当成新目标的结果。Agent 不为已退役的 key 发送状态。`state.*` 没有回执：丢失的消息由下一次 ready 时的全量重发补上。
 - 目标状态不阻止 Agent 更新：重复应用同一目标不改变结果。
 
-### `xui`
+### `xray`
 
-本模块适配原版 3x-ui **2.9.4**，Xray 固定为 **26.7.28**，不自动升级，不维护多版本兼容层；更换这些版本须先实测接口与真实连接行为。节点在 `node.software` 里报告实际运行的版本，Cloud 据此提示偏离。
+Agent 自己管理一份官方 Xray：独立的系统服务 `akastr-xray.service`，整份配置由 Agent 用下面的目标加上固定设置合成。Cloud 不发送 Xray 配置原文（出站除外），目标里没有的东西 Agent 不猜。3x-ui 与这个模块无关：Agent 从不启动、停止或改动 `x-ui`。
 
-key 是面板入站 ID（十进制正整数）。state 必须且只能包含 `clients`，每项必须且只能包含：
+一台节点四种 key：
+
+| key | 内容 | 何时存在 |
+|---|---|---|
+| `release` | Xray 与规则数据文件的版本 | 模块开着时一直在 |
+| `routing` | 整台节点的出站与规则 | 模块开着时一直在 |
+| `forwards` | 经 Xray 的 IPv6 转发 | 模块开着时一直在 |
+| `inbound.<入站编号>` | 一个入站和它的全部账号；编号是 Cloud 的入站 UUID（小写） | 每个入站一个，最多 64 个 |
+
+`{}` 是 `inbound.*` 的空目标，表示这个入站和它的账号都不要了，其他 key 不接受 `{}`。除此之外每份目标的字段都必须出现，不认识的字段让整份被拒（`target_invalid`）。Cloud 先向全部节点发 `inbound.*`，再发其余目标，`state.keys` 在本模块全部目标之后。
+
+**`inbound.<入站编号>`**
 
 | 字段 | 含义 |
 |---|---|
-| `email` | `ak-` 加 1–61 位小写字母或数字；Cloud 以这一前缀拥有客户端 |
-| `credential` | VLESS 为 UUID；Shadowsocks 2022 为按 method 的 16 或 32 字节标准 Base64；Hysteria2 为 16–256 字节文本 |
-| `flow` | 空，或仅 VLESS 的 `xtls-rprx-vision` |
-| `enable` | Cloud 的业务启停（到期、额度、手动停用等都在 Cloud 计算） |
-| `total_bytes` | 写入 `totalGB` 的流量上限，0 为不限 |
-| `reset_seq` | 每当 Cloud 要求清零一次流量就增加 |
-| `comment` | 面板中显示的备注（客户与套餐），可为空，最多 200 个字符、不含控制字符；不进入 Xray，在 Shadowsocks 2022 入站上可能暂时是旧的（见下） |
+| `kind` | `vless_reality`、`ss2022`、`mixed` |
+| `port` | 1–65535，监听全部 IPv4 与 IPv6 地址 |
+| `enabled` | false 时不监听，账号的计数保留 |
+| `settings` | 随 `kind` 不同，见下 |
+| `users` | 账号，最多 2000 项；`mixed` 必须是空数组 |
 
-七个字段都必须出现且不为 null；同一目标内 email 与 credential 都不重复。对齐规则：
+| `kind` | `settings` 必须且只能包含 |
+|---|---|
+| `vless_reality` | `target`（`主机:端口`）、`server_names`（1–16 个域名）、`short_ids`（1–16 个，各为 0–16 位、偶数位的小写十六进制）、`private_key`（32 字节，无填充 base64url） |
+| `ss2022` | `method`（`2022-blake3-aes-128-gcm` 或 `2022-blake3-aes-256-gcm`）、`password`（按 method 的 16 或 32 字节标准 Base64）、`network`（`tcp`、`udp` 或 `tcp,udp`） |
+| `mixed` | `username`、`password`（各 1–255 个字符，不含控制字符）；只收 TCP |
 
-- 只管理 email 以 `ak-` 开头的客户端，绝不改动其他客户端。面板按凭据（Shadowsocks 按 email）定位客户端，并作用于所有匹配项，所以受管客户端或目标的凭据与非受管客户端相同时，该入站返回 `xui_client_conflict`，不做任何写入；也不创建或修改入站。目标中缺少的受管客户端新建，字段不一致的合并更新（保留未托管字段），多余的删除；任何 key 都未指名的入站中的受管客户端也删除。面板拒绝删除入站的最后一个客户端，此时改为停用，视为一致。`expiryTime` 固定为 0。
-- 已有上限且已用流量达到上限的客户端，即使目标 `enable=true` 也保持停用：面板会在流量耗尽时同时停用流量记录与客户端配置，写回启用只会被面板再次停用。提高上限或重置后自动恢复启用。
-- 目标先与入站核对（协议、method、凭据与冲突），通过后才执行重置。`reset_seq` 大于本机已执行的序号时，先调用面板的重置流量，再记录序号（`/var/lib/akastr-agent/xui/state.json`）；写盘失败时记录留在内存，后续每轮先补写，不再重复重置；面板的重置只恢复流量记录的启用，客户端配置的启用随后按目标写入。重置与记录之间进程中断会再重置一次，最多丢失这一瞬间的计数。不存在的客户端只记录序号。
-- 写入任何 Shadowsocks 2022 入站前先在 `state.json` 记下“待重启”，本轮最后经面板原生 `restartXrayService` 重启一次 Xray，成功后清除：该组合的动态写入可能报告成功却不可用。重启失败或进程在重启前停止时，下一轮即使面板已一致也会补做重启。重启会使同机所有连接短暂中断。只改 `comment` 也要这样重启（面板仍会先从 Xray 删除该用户再加回，而加回会失败），所以这种入站上只有 `comment` 不同时视为一致、不写入，等该入站有其他写入时一并写入。
-- 目标为空时，面板中已不存在的入站视为一致（不报 `xui_inbound_missing`），使已删除入站的 key 也能完成退役。
-- 有写入时重新读取面板核对，不一致返回 `xui_unconfirmed`。其他错误码：面板请求类（`xui_login_failed`、`xui_request_invalid`、`xui_request_unknown`、`xui_http_failed`、`xui_response_invalid`、`xui_business_failed`）、`xui_inbound_missing`、`xui_inbound_changed`（入站协议、method 与目标凭据不再匹配）、`xui_inbound_invalid`、`xui_client_conflict`、`xui_write_failed`、`xui_restart_failed`、`xui_state_failed`。
+`users` 每项必须且只能包含：
 
-**访问日志与连接账本**：开启 `xui` 后，Agent 跟读 3x-ui 所运行 Xray 的访问日志，按行中的入站标签对照 3x-ui 面板的入站清单（面板新增或改端口的入站直接加进运行中的 Xray，不改它启动时的配置，所以以面板为准）：每 5 分钟读一次，遇到清单中没有的标签时立即重读，读到清单前不跟读日志；每行得到“入站端口 + 来源地址:端口 → email”。经过中转时，来源是中转机的地址，每条用户连接对应一条中转连接。Agent 每 0.25 秒读一次日志新行，同时每 0.5 秒向内核读一次本机 TCP 连接，并接收内核的连接关闭通知，把日志行对到连接上：一行只认领在它写下时已经建立、尚未关闭、也还没有归属的连接，恰好一条时绑定，绑定后直到连接关闭都不改。唯一的例外是 Agent 启动时已开着的连接（同时收 TCP 和 UDP 的入站除外，见下）：同一地址同一时刻只有一条 TCP 连接，所以它属于启动前写下的、同一地址的最新一行，日志尾里更早的行是已经断开的连接（常见于中转复用端口，换了用户）；开始读日志后 10 秒内（读到面板入站清单前不读日志，所以可能晚于启动）读到更晚的这种行，就改认这一行；这段时间里若另一个用户启动后写下的行指向这样一条连接的地址，又没有别的连接认领它（可能是启动前一刻新开的连接日志晚到、旧连接悄悄断开后的新连接，或 UDP 流，分不清），这条连接直到关闭都不归任何人，不计、不限、没有结束记录，也不再被别的行认领；引起争议的那一行既不再认领别的 TCP 连接，也不算 UDP 流。日志不含本机地址，所以同一来源地址:端口同时连到本机两个地址的同一端口时，两条都不绑定，不计也不限，不会算到别人头上。可走 UDP 的入站（Hysteria、mKCP、QUIC、开了 UDP 的 Shadowsocks）上没有被 TCP 连接认领的行，算作该用户的 UDP 流，行写下后 2 小时内有效（同时收 TCP 的入站上，要等读到这行之后的下一次内核读数也没有连接认领它，才开始算）；只走 UDP 的入站（Hysteria、mKCP、QUIC）的行只算 UDP 流，从不认领、也不争议 TCP 连接，即使同一端口号上另有 TCP 入站。同时收 TCP 和 UDP 的入站（开了 UDP 的 Shadowsocks）上，日志分不出一行是 TCP 还是 UDP：打开日志时读到的旧行账本不用（当 TCP 用，可能把启动时已开着的连接认给经同一中转地址:端口走 UDP 的别的用户；当 UDP 流，又会被限好几个小时），之后写下的行也不认领启动时已开着的连接，所以这种入站上启动时已开着的连接直到关闭都不归任何人，不计、不限、没有结束记录。启动后新开的连接，开着期间若有两个不同用户在它建立后写下的行指向它的地址（哪一行都可能是它自己的，另一行是经同一中转地址:端口的 UDP 流），同样按上面的争议处理，不管两行与内核谁先谁后到；这条连接开着期间，之后指向它地址的行（可能是它上面的后续请求，也可能是 UDP 流）也都不算。3x-ui 截断日志前会把它追加到副本（`/var/log/x-ui/3xipl-ap.log`），Agent 从副本补读截断前没读到的行；打开日志时先读副本末尾，以认出启动前就在的连接。行时间按本机时区解析；跟读时与本机时间相差超过 1 分钟的行，按读到的时间算。账本的连接与日志行只在内存，不写盘；离开节点的只有 `xui.snapshot` 里的连接数，以及开启 `connection_records` 时的连接记录（发出前存在节点磁盘上，见[上报与回执](#上报与回执)）。日志须由主人在面板开启且不掩码地址（`log.access` 不为 `none`，`maskAddress` 为空）；路径按 Xray 进程的工作目录解析。没开时 Agent 只是认不出连接，不影响面板对齐与快照。
+| 字段 | 含义 |
+|---|---|
+| `email` | `ak-` 加 1–61 位小写字母或数字；同一节点的所有入站里不重复。`ak-r` 开头的是前置账号，`ak-t` 开头的是反向隧道账号 |
+| `credential` | `vless_reality` 为 UUID；`ss2022` 为按 method 的 16 或 32 字节标准 Base64；同一入站内不重复 |
+| `flow` | 空串，或仅 `vless_reality` 的 `xtls-rprx-vision` |
+| `enabled` | Cloud 的业务启停（到期、额度、上限、手动停用都在 Cloud 计算）。false 的账号不写进 Xray，计数保留 |
+| `reverse_tag` | 反向隧道账号为它的出站标签：`ak-t-` 加 1–100 位小写字母、数字或 `-`，只用于 `vless_reality`，不重复；其他账号为 null。有标签的账号只能建隧道，不能当代理用 |
+
+`ss2022` 入站没有任何 `enabled` 的账号时，Agent 不监听它：用户列表为空时 Xray 会退回单用户模式，凭 `settings.password` 就能连，而每位客户的链接里都有这个密码。
+
+**`routing`** 必须且只能包含三项：
+
+| 字段 | 含义 |
+|---|---|
+| `default_outbound` | 没有规则命中时的出站：`direct` 或 `outbounds` 里的某个标签 |
+| `outbounds` | Cloud 拥有的出站，每项必须且只能包含 `tag`（`ak-o-` 加 1–100 位小写字母、数字或 `-`，不重复）与 `config`（一个 Xray 出站对象，必须有 `protocol`，不得有 `tag`）。Cloud 让标签随内容变化，标签相同即内容相同 |
+| `rules` | 按生效顺序的规则。条件字段 `inbounds`（入站编号）、`users`（账号的 `email`）、`sources`（来源地址）、`domains`、`ips`（目标地址）、`protocols`（数组）与 `ports`、`networks`（Xray 的字符串写法），可省略但至少有一项；`outbound` 必填，只能是 `direct`、`blocked`、`outbounds` 里的标签，或本节点某个账号的 `reverse_tag` |
+
+没有出站和规则时是 `{"default_outbound":"direct","outbounds":[],"rules":[]}`。条件的内容（geosite 类别、端口写法等）由 Xray 判断。规则引用了此刻没有监听的入站时照常写入，只是不会命中。命中反向隧道而对端没连上时，连接直接断开，不改走默认出站。
+
+**`forwards`** 只含 `forwards`：最多 64 项，每项必须且只能包含 `protocol`（`tcp`/`udp`）、`port`、`to`（公网 IPv6 单个地址，规范写法）、`to_port`；同一 `protocol` + `port` 只能出现一次。Agent 用 Xray 的 tunnel 入站实现，直接去目标，不经过 `routing` 的规则，也不开流量探测。本机端口的放行在 [`firewall`](#firewall) 的目标里。没有转发时是 `{"forwards":[]}`。
+
+**`release`** 必须且只能包含：
+
+| 字段 | 含义 |
+|---|---|
+| `xray_version` | `主.次.修订`，不带 `v` |
+| `xray_sha256` | 官方 `Xray-linux-64.zip` 的 SHA-256，64 位小写十六进制 |
+| `geodata_version` | Loyalsoldier `v2ray-rules-dat` 的发布标签 |
+| `geoip_sha256`、`geosite_sha256` | 该发布里 `geoip.dat`、`geosite.dat` 的 SHA-256 |
+| `restart_seq` | 非负整数；比节点已执行的大时重启一次 Xray 并记下。节点没有记录时只记下，不重启 |
+
+下载地址由 Agent 按版本拼出，固定在 GitHub 的 `XTLS/Xray-core` 与 `Loyalsoldier/v2ray-rules-dat`，不接受别的网址。
+
+**固定设置**，不由 Cloud 下发：`direct` 为 freedom，先 IPv4、域名没有 IPv4 才用 IPv6；`blocked` 丢弃；路由 `domainStrategy` 为 `AsIs`；`vless_reality` 与 `ss2022` 开流量探测（`http`、`tls`、`quic`，`routeOnly`）；按用户统计流量；关闭内核直传，Vision 的下载随传随计；访问日志开启、不掩码地址；控制接口是本机 socket，权限 `0600`。
+
+**应用一次改动**
+
+- 合成整份配置，核对端口，交给将要运行它的同一个 Xray 程序测试，存成下次启动用的配置，再热更新运行中的 Xray，最后读回核对。
+- **端口由 Agent 自己查**：目标之间重复，或被 Xray 以外的程序占用，都不应用。同一端口加第二个 TCP 入站时 Xray 会报告成功，连接随机落到其中一个。
+- **测试不通过时**，先用上次可用的 `routing` 与 `forwards`（Agent 重启后从存好的配置里取）配上新的 `inbound.*` 再试一次；通过就应用它，只有 `routing`、`forwards` 中变了的 key 报 `xray_config_rejected`。一条写错的分流规则因此挡不住开通、到期和停用。仍不通过就整份不用，继续运行原来的配置，没有生效的 key 都报错。
+- **顺序**：先加出站，再整表替换规则，最后删不要的出站。删除账号、入站或出站会断开正在用它的连接；其他账号和入站不受影响。
+- **重启**只用于更换版本或数据文件、固定设置变化、`restart_seq` 增加，以及读回核对不上。同一份目标最多为核对不上自动重启一次，仍不对就停下，报 `xray_restart_failed`，直到目标变化或 Xray 又被重启过。
+- 还没有可用的 Xray 程序（正在下载）时，这些 key 暂不回报状态。
+
+**第一次启动**：程序下载并核对、配置测试通过后，如果端口还被别的程序（例如还没停的 x-ui）占着，`xray.status` 为 `waiting`，相关 key 报 `xray_port_taken`；Agent 每 2 秒查一次，全部空出来就启动。启动之后服务由 systemd 照看，从存好的配置启动，不依赖 Agent 和 Cloud。
+
+**更换版本**：下载不计入“应用”的时限，断了从断点继续；核对校验值后，用新程序和新数据文件测试现有配置，再替换并重启。20 秒内进程在运行、控制接口应答、应监听的端口都在监听，才算成功；否则换回上一版，报 `xray_rolled_back`，在 `release` 的内容变化之前不再试。上一版一直留在本机。
+
+**计数**：客户用量与公平使用判定的唯一来源。节点为每个账号保存 `counter_id`（随机 UUID）、只增不减的 `up` / `down`、上次从 Xray 读到的值，以及当时 Xray 进程的启动时间（`/var/lib/akastr-agent/xray/traffic.json`）。
+
+- 每分钟读一次 Xray 按用户的计数，只读不清零：同一个 Xray 进程加“这次 − 上次”，进程换过就加这次的全部。Agent 主动重启 Xray 之前先读一次并存盘。
+- 先存盘，后上报：`xray.status` 里的只能是已经写进磁盘的值。
+- 新条目在账号写进 Xray 之前建好，从 Xray 那一刻的读数起算（没有就是 0），`up` / `down` 从 0 开始：Xray 不会清掉被删账号的计数。目标里不再有的账号，从 Xray 删除后删掉它的条目。计数文件丢失或损坏时，全部账号按新条目处理，换新的 `counter_id`，不停机。
+- Cloud 在一个事务里：`counter_id` 与库里相同，更大的值加差值并存下，不更大的不理会也不存；不同或库里没有，加这次的全部并存下。清零（每月重置等）只在 Cloud 做，不通知节点；清零后的第一次上报只存值，不加用量。
+
+**关闭与卸载**：关掉模块后，Agent 停止并停用 `akastr-xray.service`，之后不再启动它；配置、程序与计数留在本机，再打开时接着用。卸载 Agent 时一并删除。
+
+**错误码**
+
+| 错误码 | 含义 |
+|---|---|
+| `xray_not_installed` | 节点上没有 `akastr-xray.service` 或它的目录，须重跑安装命令 |
+| `xray_port_taken` | 这个 key 的端口与别的 key 重复，或被别的程序占用 |
+| `xray_config_rejected` | Xray 不接受这份设置 |
+| `xray_apply_failed` | 热更新没完成，或读回仍不一致；会自动重试。因为同一轮里别的 key 有错而没能生效的 key 也报它 |
+| `xray_restart_failed` | 重启后没有恢复，或仍与目标不一致；不再自动重启 |
+| `xray_download_failed` | 下载失败，或校验值不符（文件不使用）；会自动重试 |
+| `xray_rolled_back` | 新版本没能启动，已换回上一版 |
+
+错误码只说是哪一种；具体原因（哪个端口、Xray 的原话）写在 `xray.status` 的 `reason` 里，密码、私钥与账号凭据先遮住。
+
+**访问日志与连接账本**：开启 `xray` 后，Agent 跟读自己所管 Xray 的访问日志；行里的入站标签是 Agent 自己写的，对应的端口已知，每行得到“入站端口 + 来源地址:端口 → email”。经过中转时，来源是中转机的地址，每条用户连接对应一条中转连接。Agent 每 0.25 秒读一次日志新行，同时每 0.5 秒向内核读一次本机 TCP 连接，并接收内核的连接关闭通知，把日志行对到连接上：一行只认领在它写下时已经建立、尚未关闭、也还没有归属的连接，恰好一条时绑定，绑定后直到连接关闭都不改。唯一的例外是 Agent 启动时已开着的连接（同时收 TCP 和 UDP 的入站除外，见下）：同一地址同一时刻只有一条 TCP 连接，所以它属于启动前写下的、同一地址的最新一行，日志尾里更早的行是已经断开的连接（常见于中转复用端口，换了用户）；开始读日志后 10 秒内读到更晚的这种行，就改认这一行；这段时间里若另一个用户启动后写下的行指向这样一条连接的地址，又没有别的连接认领它（可能是启动前一刻新开的连接日志晚到、旧连接悄悄断开后的新连接，或 UDP 流，分不清），这条连接直到关闭都不归任何人，不计、不限、没有结束记录，也不再被别的行认领；引起争议的那一行既不再认领别的 TCP 连接，也不算 UDP 流。日志不含本机地址，所以同一来源地址:端口同时连到本机两个地址的同一端口时，两条都不绑定，不计也不限，不会算到别人头上。开了 UDP 的 `ss2022` 入站上没有被 TCP 连接认领的行，算作该用户的 UDP 流，行写下后 2 小时内有效（同时收 TCP 的入站上，要等读到这行之后的下一次内核读数也没有连接认领它，才开始算）。同时收 TCP 和 UDP 的 `ss2022` 入站上，账本不区分一行是 TCP 还是 UDP：打开日志时读到的旧行账本不用（当 TCP 用，可能把启动时已开着的连接认给经同一中转地址:端口走 UDP 的别的用户；当 UDP 流，又会被限好几个小时），之后写下的行也不认领启动时已开着的连接，所以这种入站上启动时已开着的连接直到关闭都不归任何人，不计、不限、没有结束记录。启动后新开的连接，开着期间若有两个不同用户在它建立后写下的行指向它的地址（哪一行都可能是它自己的，另一行是经同一中转地址:端口的 UDP 流），同样按上面的争议处理，不管两行与内核谁先谁后到；这条连接开着期间，之后指向它地址的行（可能是它上面的后续请求，也可能是 UDP 流）也都不算。日志由 Agent 轮换：先把文件改名，再让 Xray 重新打开日志（不断开连接），读完改名后的文件才删除；打开日志时先读还没删的旧文件末尾，以认出启动前就在的连接。行时间按本机时区解析；跟读时与本机时间相差超过 1 分钟的行，按读到的时间算。账本的连接与日志行只在内存，不写盘；离开节点的只有 `xray.status` 里的连接数，以及开启 `connection_records` 时的连接记录（发出前存在节点磁盘上，见[上报与回执](#上报与回执)）。读不到日志时 Agent 只是认不出连接，不影响账号与用量。
 
 ### `rate_limit`
 
 key 是 Cloud 的一个下载限速：自动限速的单位（一份订阅在一个策略组下的账号），或手动限速（`manual.` 开头，一份订阅取到同一条手动设置的账号，见 Cloud ADR 0108）。Agent 不区分两者。state 必须且只能包含两项：
 
 - `down_mbps`：0–10000 的整数，单位 Mbps；
-- `emails`：这一组的受管客户端，不重复，格式与 `xui` 相同的 `ak-`。
+- `emails`：这一组的账号，不重复，格式与 [`xray`](#xray) 的 `email` 相同。
 
 组内所有客户端在本机所有入站上的连接共享这一个限速，只限下载（节点发往客户端的方向）。`down_mbps` 为 0 表示不限，Cloud 退役 key 前下发的空目标是 `{"down_mbps":0,"emails":[]}`。同一客户端出现在两个组里时，按较低的限速执行。
 
-- **认人**：取 `xui` 连接账本（见上文）中被限用户的 TCP 连接与 UDP 流。
+- **认人**：取 `xray` 连接账本（见上文）中被限用户的 TCP 连接与 UDP 流。
 - **执行**：
   - 在有默认路由的网卡上挂 clsact egress。
   - 每条 TCP 连接一条 flower 过滤，按本机地址:端口与客户端地址:端口精确匹配；每条 UDP 流一条，按入站端口与客户端地址:端口匹配（日志不含本机地址）。IPv4 优先级 49001，IPv6 优先级 49002；同一组的过滤共用一个 police 动作（编号 `0xAC000001` 起）。
@@ -168,25 +244,6 @@ key 是 Cloud 的一个下载限速：自动限速的单位（一份订阅在一
   - 过滤总数有上限，超出的连接不限。
 - **状态**：已装好的目标回报空错误码。访问日志或内核连接信息不可用时，继续限制已知连接，并回报 `rate_limit_log_unavailable`。tc 失败时，撤掉本模块的全部规则，回报 `rate_limit_apply_failed`；连撤除也失败时，本次全部 key（包括解除用的零目标）都回报 `rate_limit_apply_failed` 并重试，不确认任何版本。
 - **清理**：启动时先清掉此前进程留下的规则（更新换进程与崩溃都不会先停模块），进程正常停止时清理，模块关闭后的进程启动时也清理，失败则每 30 秒重试。清理只删上述优先级的过滤和编号段内的动作；clsact 上已没有任何过滤时才删除它。
-
-### `routing`
-
-只有一个 key：`node`，即整台节点的路由。state 必须且只能包含三项：
-
-| 字段 | 含义 |
-|---|---|
-| `default_outbound` | 没有规则命中时的出站：`direct` 或 `outbounds` 里的某个标签 |
-| `outbounds` | Cloud 拥有的出站，每项必须且只能包含 `tag`（`ak-o-` 加 1–100 位小写字母、数字或 `-`，不重复）与 `config`（一个 Xray 出站对象，必须有 `protocol`，不得有 `tag`）。Cloud 让标签随内容变化，标签相同即内容相同 |
-| `rules` | 按生效顺序的规则。条件字段 `inbounds`（面板入站 ID）、`users`（`ak-` 受管客户端）、`sources`（客户端的来源地址，写成 Xray 规则的 `sourceIP`：3x-ui 2.9.4 的路由页只认这个名字，旧名 `source` 在面板里显示不出来）、`domains`、`ips`（目标地址）、`protocols`（数组）与 `ports`、`networks`（Xray 的字符串写法），可省略但至少有一项；不认识的字段让整份目标被拒；`outbound` 必填，只能是 `direct`、`blocked`、`outbounds` 里的标签，或节点 Xray 自己就有的出站标签（1–100 位字母、数字、`.`、`_`、`-`，不以 `ak-` 开头、不是 `api`；例如 VLESS 反向隧道的客户端连上时 Xray 才建出的出站）。后者模块不写也不删；Xray 还没有这个标签时，命中的连接直接断开，不改走默认出站（Xray 26.7.28 实测；Cloud ADR 0111） |
-
-空目标是 `{"default_outbound":"direct","outbounds":[],"rules":[]}`；模块开着时 key 不退役。条件的内容（geosite 类别、端口写法等）由 Xray 判断：写入前就会被拒绝。
-
-- **写到哪里**：3x-ui 每次启动 Xray 都按面板的“Xray 模板”重建配置，所以 Agent 先写模板，再热更新正在运行的 Xray。模板里只替换三处：`outbounds` 整体换成 `[default_outbound, direct, blocked, 其余受管出站]`（`direct` 为 freedom、`blocked` 为 blackhole，写法与 3x-ui 默认模板一致，两者始终存在）；`routing.rules` 换成“面板自己的 api 规则 + 目标规则”，并删除 `routing.balancers`；`api.services` 补上 `RoutingService`。`routing.domainStrategy` 与模板其余字段原样保留，保存时原样回传面板的出站测试地址（缺省会被面板重置）。规则像 3x-ui 一样带 `"type": "field"`，`ruleTag` 由 Agent 写成 `ak-r-<摘要>-<序号>`（摘要是换算后整张目标规则表的 SHA-256 前 8 位十六进制，不含 `ruleTag` 与 api 规则），标签相同即内容相同；`inbounds` 换成面板入站当前的标签。
-- **每一轮**：读面板入站与模板，模板受管部分与目标不同时，先把“运行配置 + 新的受管部分”（去掉入站与日志设置：模块不改它们、Xray 已在运行它们，而 Agent 的 systemd 沙箱看不到 `/root` 下的证书、也不能写日志文件）交给同一个 Xray 程序的 `run -test`，不通过就什么都不写；通过后存模板并读回核对。随后比较 Xray 启动所用的配置与模板：还没有 `RoutingService`（首次接管）、第一个出站不是 `default_outbound`、`direct`、`blocked` 等不受管的出站不一致，或有受管出站、受管规则的标签与目标相同而内容不同（有人在面板改过它们并重启了 Xray；面板设置页会原地改规则并保留标签）时，经面板重启一次 Xray（同机所有连接短暂中断），等新进程的 api 应答并再核对一次（见“失败”）；否则用 Xray 自带的 `api` 命令热更新：补上缺少的受管出站；运行中规则表的标签与目标一致时不动，否则先把目标规则追加到旧规则之后，再一次从后往前删掉旧的 `ak-r-` 规则；最后删掉不在目标里的 `ak-o-` 出站。Xray 选路不加锁，整表替换时有一两秒是空表、新连接全走默认出站；先加后删则每个连接要么按旧表、要么按新表；只有路由 `domainStrategy` 为 `IPIfNonMatch` 时，删旧规则的那一刻（删除中途出错则到下一轮删完）按 IP 的第二轮匹配可能先命中残留的旧 IP 规则。热更新不断开已有连接，删掉正承载连接的出站也不会（在 Xray 26.7.28 上实测）。这一做法依赖 Xray 26.7.28 的 `adrules -append`、`rmrules`、`lsrules` 行为，升级 Xray 时须重新核对。
-- **只碰自己的**：只删除 `ak-o-` 开头的出站，规则指向的节点自有出站不动；面板 api 规则始终在第一条。接管前留在模板里的出站在接管时被替换，首次接管那次重启后消失。接管后在面板里改路由和出站不会长久生效，下一轮（最多 5 分钟）就改回来；改 DNS 等其余模板字段照常有效。
-- **失败**：追加中途出错时 Xray 撤回本次追加的，旧表不变；删除中途出错时剩下的旧规则留在新规则之前，下一轮删完。运行中的表里有不是 Agent 写的规则、api 规则不在第一条，或 Agent 的目标规则只有一部分、顺序不对（有人在面板改了规则并重启了 Xray）时，同样经面板重启一次 Xray（模板已是验证过的目标）。重启后，Xray 启动所用的配置仍与模板不一致，或运行中的表不是“api 规则 + 目标规则”，就回报 `routing_restart_failed`；此后每一轮只要仍需重启，就只回报这个错误，不再重启，等待时限过后才出现的新进程也算在内。只有目标（模板受管部分）变了，或 Xray 又被别人重启过（进程号变了），才再重启一次；面板拒绝重启、Xray 仍是原来的进程时没有断开任何连接，下一轮照常再试。这个记录只在内存里，成功一轮即清除，Agent 重启后可能再试一次。
-- **关闭与卸载**：保留最后一次写入的模板和运行配置，交还面板手动管理，不恢复接管前的样子（Cloud ADR 0099）。
-- **错误码**：`routing_inbound_missing`（规则引用的面板入站不存在）、`routing_config_invalid`（`run -test` 不通过）、`routing_panel_failed`（读或存模板失败）、`routing_xray_unavailable`（找不到 3x-ui 运行的唯一 Xray、它的程序或回环上的 api 入站）、`routing_apply_failed`（热更新没完成）、`routing_restart_failed`（经面板重启失败，或重启后没有恢复）。命令输出可能含出站密码，只在本机解析，不上报、不写日志。
 
 ### `firewall`
 
@@ -248,7 +305,7 @@ key 是 Cloud 的一个下载限速：自动限速的单位（一份订阅在一
 
 `diagnostics.run`（Cloud → Agent）的 body 必须且只能包含 `request_id`（UUID）与 `script`（非空、最多 65536 字节、不含 NUL 的 bash 脚本，可以多行）。格式错误时 Agent 结束会话，与其他畸形消息相同；未开模块的节点收到它同样结束会话，Cloud 不会这样发送。
 
-Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量交给 `/bin/bash`，不拼进命令行；单元名为 `akastr-diagnostics-<request_id>.service`，`DynamicUser=yes`，只保留 `CAP_DAC_READ_SEARCH`（能读任何文件，节点身份目录 `/etc/akastr-agent` 除外：它不可访问），`NoNewPrivileges`，`ProtectSystem=strict`、`ProtectHome=read-only`，`/tmp` 与 `/var/tmp` 不可访问，临时文件经 `TMPDIR` 写到内存里的 `/dev/shm`（与宿主共用，`UMask=0077` 使别的用户读不到），随该临时用户的 IPC 一起清除（systemd 257 之前，`DynamicUser` 带来的私有临时目录在磁盘上，同路径的 tmpfs 盖不过它），`PrivateDevices`，journal 的写入 socket 不可访问（日志仍可读），`IPAddressDeny=localhost`（只放行 systemd-resolved 的 `127.0.0.53`），内存 256M、CPU 50%、64 个任务，标准输入为空。不支持 cgroup BPF 的环境里 systemd 会静默忽略 `IPAddressDeny`，所以每次运行前，沙盒先用 1 秒去连 Agent 临时监听的一个本机端口：连上了就不运行脚本。脚本最长运行 5 分钟，停止时 5 秒内强制结束；单元的 `RuntimeMaxSec` 再多 30 秒，Agent 不在时由它结束。会话结束时 Agent 停掉正在运行的单元且不回答（Agent 自身停止时可能来不及停）；Agent 每次启动时停掉所有 `akastr-diagnostics-*` 单元。同一节点一次只运行一个脚本。
+Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量交给 `/bin/bash`，不拼进命令行；单元名为 `akastr-diagnostics-<request_id>.service`，`DynamicUser=yes`，只保留 `CAP_DAC_READ_SEARCH`（能读任何文件，节点身份目录 `/etc/akastr-agent` 与 Xray 的配置目录 `/var/lib/akastr-xray/config` 除外：它们不可访问），`NoNewPrivileges`，`ProtectSystem=strict`、`ProtectHome=read-only`，`/tmp` 与 `/var/tmp` 不可访问，临时文件经 `TMPDIR` 写到内存里的 `/dev/shm`（与宿主共用，`UMask=0077` 使别的用户读不到），随该临时用户的 IPC 一起清除（systemd 257 之前，`DynamicUser` 带来的私有临时目录在磁盘上，同路径的 tmpfs 盖不过它），`PrivateDevices`，journal 的写入 socket 不可访问（日志仍可读），`IPAddressDeny=localhost`（只放行 systemd-resolved 的 `127.0.0.53`），内存 256M、CPU 50%、64 个任务，标准输入为空。不支持 cgroup BPF 的环境里 systemd 会静默忽略 `IPAddressDeny`，所以每次运行前，沙盒先用 1 秒去连 Agent 临时监听的一个本机端口：连上了就不运行脚本。脚本最长运行 5 分钟，停止时 5 秒内强制结束；单元的 `RuntimeMaxSec` 再多 30 秒，Agent 不在时由它结束。会话结束时 Agent 停掉正在运行的单元且不回答（Agent 自身停止时可能来不及停）；Agent 每次启动时停掉所有 `akastr-diagnostics-*` 单元。同一节点一次只运行一个脚本。
 
 `diagnostics.result`（Agent → Cloud）的 body 必须且只能包含：
 
@@ -263,6 +320,18 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 
 输出可能包含脚本读到的任何内容：Agent 只在内存中回答一次，不写盘、不写日志；Agent 日志只记请求编号、脚本原文、`code`、退出码、时长与输出字节数。
 
+## Xray 日志
+
+开了 `xray` 模块的节点回答 Cloud 转来的一次查询，供主人在后台看 Xray 为什么出错。和诊断一样不走 Operation，回答随会话丢失就重新请求；只在内存里回答一次，不写盘、不写日志。
+
+`xray.log`（Cloud → Agent）的 body 必须且只能包含 `request_id`（UUID）。`xray.log.result`（Agent → Cloud）的 body 必须且只能包含：
+
+| 字段 | 含义 |
+|---|---|
+| `request_id` | 与请求相同 |
+| `error_code` | 空串；读不到日志时为 `xray_log_unavailable` |
+| `text` | Xray 运行日志（不是访问日志）的最后 200 行，UTF-8，无效字节替换为 U+FFFD，最多 256 KiB，超出时去掉较早的行 |
+
 ## 上报与回执
 
 节点主动告知的事实统一用 `report` 消息，body 必须且只能包含 `report_id`（UUID）、`kind` 与 `data`；Cloud 持久接纳后回 `report.ack`，body 只包含相同 `report_id`。Agent 在收到回执前重发同一上报；重复或过期回执是无副作用的确认。Cloud 对无法使用的上报（节点已停用、IPv6 未开启、`changeip.unchanged` 指向主控没有的 command 等）和读不懂的上报（`data` 格式不对、`kind` 不认识）记录日志并照常回执，不断开连接，这份上报就此作废；同一种上报持续读不懂时，Cloud 告警“节点上报无法读取”。只有数据库故障等暂时性失败才结束连接，由 Agent 重连重试。消息外层（信封与 `report` 的三个字段）不合格式仍会断开。新增的上报能力只增加一种 `kind`；先发布认识它的 Cloud，再发布发送它的 Agent（测试版也算），否则在此之前的这类上报都会作废。当前 kind：
@@ -271,65 +340,47 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 |---|---|
 | `ip.address` | `family`（`ipv4`/`ipv6`）、`address`、`observed_at`、`command_id`（UUID 或 null） |
 | `changeip.unchanged` | `command_id`、`address`、`observed_at` |
-| `xui.snapshot` | `inbounds`、`traffic`、`splice`、`connections`，见下 |
-| `xui.backup` | `inbounds`、`template`，见下；**含服务端私钥** |
+| `xray.status` | `state`、`reason`、`started_at`、`version`、`traffic`、`connections`，见下 |
+| `xray.outbound_health` | `outbounds`，见下 |
 | `connection_records.batch` | `records`、可选 `gaps`，见下 |
-| `routing.outbound_health` | `outbounds`，见下 |
 | `firewall.status` | `mode`、`ssh_ports`、`panel_port`、`listening`、`conntrack`、`hits`、`domains`、`foreign_tables`，见下 |
 | `metrics.sample` | `boot_id`、`uptime_seconds`、`cpu`、`load`、`memory`、`swap`、`disk`、`connections`、`processes`、`interfaces`、`system`，见下 |
-| `node.software` | `unit_current`、`xui`，见下 |
+| `node.software` | `unit_current`，见下 |
 
-`xui.snapshot` 每分钟读取一次面板并发送，内容没变也发（Cloud 用相邻两份快照的差算速度，闲着的一分钟也要报出来），每次连接 ready 后立即发送；只保留最新一份，未确认的旧快照原样重发，内容变了才被新快照取代。
+`xray.status`（开了 `xray` 模块的节点才发）每分钟一次，内容没变也发（Cloud 用相邻两份的差算速度，闲着的一分钟也要报出来），每次连接 ready 后立即发送；只保留最新一份，未确认的旧一份原样重发，内容变了才被取代。data 必须且只能包含：
 
-- `inbounds` 每项为 `id`、`remark`、`protocol`、`listen`、`port`、`enable`、`settings`、`stream_settings`（后两者为 JSON object）。
-- `traffic` 每项为受管客户端的 `email`、`up`、`down`（bytes）与本机已执行的 `reset_seq`，Cloud 只采用与其当前序号相同的计数。这是 Xray 自己按用户的计数，是客户用量与公平使用判定的唯一来源。
-- `splice`：`off` 表示 Xray 不走内核直传，Vision 下载随传随计；`on` 表示走直传，Vision 连接的字节要到连接结束才一次计入；`null` 表示读不到 3x-ui 所运行的 Xray 进程。按 Xray 启动时的环境变量判断，与 Xray 的读法一致：`xray.buf.splice` 或 `XRAY_BUF_SPLICE` 设为 `auto`、`enable` 以外的值（包括空值）即关闭。只读出这一项，其他环境变量不读出也不上报。关闭方法见 [INSTALLATION.md](INSTALLATION.md)。
-- `connections`：`error_code` 与 `clients`。`clients` 每项为 `email` 与 `connections`（下文连接账本当前绑定到它的 TCP 连接数，不含 UDP），只列有连接的受管客户端；`error_code` 为 null 时，没列出的即没有连接。`xui_log_unavailable` 表示读不到访问日志，新连接认不出、已认出的照常计；`xui_connections_unavailable` 表示读不到内核连接信息。非 null 时连接数可能偏少。
+- `state`：`running`（进程在运行、控制接口有应答）、`waiting`（已准备好，等别的程序让出端口）、`failed`（其余没在运行的情况，包括还没装好）。
+- `reason`：没在运行，或有目标没能生效时的原因，最多 500 个字符，密码、私钥与账号凭据已遮住；一切正常时为 null。
+- `started_at`：正在运行的进程的启动时间（RFC 3339，UTC），没在运行为 null。
+- `version`：正在运行的 Xray 版本，没在运行为 null。
+- `traffic`：每项 `email`、`counter_id`、`up`、`down`（bytes），按 `email` 排序，列出计数文件里的全部账号，停用的也列；Xray 没在运行时照样报已存盘的值。怎么算见 [`xray`](#xray) 的“计数”。
+- `connections`：`error_code` 与 `clients`。`clients` 每项为 `email` 与 `connections`（连接账本当前绑定到它的 TCP 连接数，不含 UDP），只列有连接的账号；`error_code` 为 null 时，没列出的即没有连接。`xray_log_unavailable` 表示读不到访问日志，新连接认不出、已认出的照常计；`xray_connections_unavailable` 表示读不到内核连接信息。非 null 时连接数可能偏少。
 
-秘密集中的部分按白名单复制，3x-ui 以后新增的字段也不会带出：settings 只保留 VLESS 的 `encryption`，Shadowsocks 的 `method`、`password`、`network`，Hysteria 的 `version`；stream_settings 的 `tlsSettings` 只保留 `serverName`、`alpn` 和 `settings` 中的 `fingerprint`、`allowInsecure`、`echConfigList`，`realitySettings` 只保留 `serverNames`、`shortIds` 和 `settings` 中的 `publicKey`、`fingerprint`、`serverName`、`spiderX`、`mldsa65Verify`；其余传输字段只保留 `externalProxy`、`finalmask`（客户端也须使用的混淆设置）和 `tcpSettings.header.type`，其他（例如服务端的 `hysteriaSettings.auth`）都不上报。其他协议的 settings 为空对象，stream_settings 只有 `network` 与 `security`。其他用户的凭据、服务端私钥与密码、ECH 服务端密钥、Reality 种子与证书不进入快照，只在 `xui.backup` 里离开节点。
+`xray.outbound_health`（出站检测，开了 `xray` 模块的节点才发）每 5 分钟一次，内容取自 Xray 自带的探测：Xray 每 5 分钟经每个出站访问一次 `https://www.google.com/generate_204`。`outbounds` 按标签排序，列出当前配置里每个 `ak-o-` 出站和每个 `ak-t-` 反向隧道，每项必须且只能包含 `tag`、`up`、`delay_ms`：
 
-`xui.backup`（面板备份，开了 `xui` 模块的节点都发，没有单独开关）是面板里只有节点才有的那部分配置，含私钥，供硬盘损坏后重建：入站私钥一旦丢失，所有客户都要重新导入。Agent 只发送，不恢复、不创建入站；恢复由主人手动做：重装 3x-ui，把 `inbounds` 的每一项原样粘贴到面板的“导入入站”。
+- 测通：`up` 为 true，`delay_ms` 为毫秒数；
+- 不通，或反向隧道的对端没有连上：`up` 为 false，`delay_ms` 为 null；
+- 还没有结果（刚加上、Xray 刚启动）：两者都为 null，不代表出站好坏。
 
-- **何时发**：Agent 启动后、每 10 分钟和每次连接 ready 时读一次面板并发送，内容没变也发（Cloud 从较早的数据库备份恢复后，能重新拿到当前这份）；只保留最新一份，未确认的旧一份原样重发，内容变了才被取代。面板没有入站时不发：刚重装的空面板没有值得保存的东西。入站或模板任何一样读不到、或整份超过 900 KiB 时也不发，日志只记错误码（面板请求类，或 `xui_backup_too_large`），不记内容。
-- **data** 必须且只能包含：
-  - `inbounds`：按面板入站 ID 升序的非空数组。每项是面板 `inbounds/list` 给出的整个入站对象，字段名与类型不变，可直接交给 3x-ui 2.9.4 的 `POST panel/api/inbounds/import`（表单字段 `data`）；其中 `settings`、`streamSettings`、`sniffing` 是装着 JSON 的字符串，没设置时可为空串。去掉的只有下一条列出的部分，3x-ui 以后新增的字段会一并带上。`tag` 保留，供核对模板里按标签写的规则；导入时面板按监听地址与端口重新生成。
-  - `template`：面板的 Xray 模板（JSON object）。开了 `routing` 模块时，去掉该模块写入的部分：`outbounds`、`routing.rules`（连同面板自己的 api 规则，3x-ui 保存模板时会自动补上）、`routing.balancers`，以及 `api.services` 里的 `RoutingService`；没开时是整个模板，包括出站及其密钥。
-- **不含**：
-  - `ak-` 开头的客户端（客户与前置账号，Cloud 本来就有，重装后按目标状态重新创建）；例外是入站的 `settings` 或其中的客户端列表无法解析时，`settings` 原样带上，可能含有它们。去掉后没有客户端的入站，`clients` 为空数组，仍可导入。
-  - 会自己变化的内容：入站的 `id`、`up`、`down`、`allTime`、`lastTrafficResetTime`、`clientStats`，以及每个客户端的 `created_at`、`updated_at`。
-  - 证书文件：设置里写的是路径时只有路径，直接贴在设置里的证书与私钥会带上。
-- **同样的面板内容得到逐字节相同的 `data`**：对象的键按字典序，没有多余空白，三个 JSON 字符串内部同样处理；数字保持面板写的样子，不经过浮点。所以 Cloud 比较摘要就能判断有没有变化。面板按到期或流量上限自动停用入站或主人手建的客户端、给手建客户端自动续期时，`enable` 或 `expiryTime` 会变，也算一次变化。
-- **Cloud 的处理**：
-  - 整份加密后才落库，明文不进日志、错误信息、审计或其他上报，只给主人看。
-  - 内容与该节点最近一份相同时不存新的一份，照常回执。
-  - 保留较早的几份，不能只留最新：主人误删入站，或重装后刚导回一部分入站，都会产生新的一份。
-  - 只核对外层的 `inbounds` 与 `template`，不校验入站和模板里面的字段（3x-ui 会增加）；三个 JSON 字符串须原样保存。
+没有这样的出站时 `outbounds` 为空数组；Xray 没在运行时不发。探测的错误原文可能含出站服务器地址，不上报、不写日志。只保留最新一份，未确认的上一份被新一份取代，同一份在连接 ready 时原样重发。
 
-`connection_records.batch` 把访问日志里受管客户端的每一行（一次请求）作为一条记录上报，供 Cloud 留作审计。`records` 最多 1000 条。`gaps` 列出已知记录不全的时段，没有时省略，最多 100 项；每项必须包含 `started_at`、`ended_at`（格式同下文 `at`）与 `reason`，可选 `lost`（丢掉的条数，大于 0）：
+`connection_records.batch` 把访问日志里 `ak-` 账号的每一行（一次请求）作为一条记录上报，供 Cloud 留作审计。`records` 最多 1000 条。`gaps` 列出已知记录不全的时段，没有时省略，最多 100 项；每项必须包含 `started_at`、`ended_at`（格式同下文 `at`）与 `reason`，可选 `lost`（丢掉的条数，大于 0）：
 
 - `backlog_full`：队列写满丢掉了较早的一半记录，或磁盘剩余空间不足、新记录没能写入；起止是这些记录时间的最早与最晚值（开始记录取 `at`，结束记录取 `ended_at`），`lost` 为条数。
 - `log_missed`：重启后没能读回上次写进队列的最后一行之后的全部日志；起止为那一行的时间到重启后读到的第一行的时间，没有 `lost`。
 
-- **开始记录**：每条新读到、带可读时间和可读目标的受管客户端日志行立即产生一条，必须且只能包含：`at`（行上写的时间，按本机时区解析，以 UTC、RFC 3339、6 位小数表示）、`email`、`source`（来源 `IP:端口`，IPv6 带方括号；经中转时是中转机）、`network`（目标的 `tcp`/`udp`；行上没写时为空串，Shadowsocks 2022 的行从不写）、`host`（目标域名或 IP，只含字母、数字与 `.-_:`，最长 255）、`port`、`outbound`（出站标签，最长 128）、`blocked`（该出站在 Xray 正在运行的配置里协议为 `blackhole`，与名字无关）。
+- **开始记录**：每条新读到、带可读时间和可读目标的 `ak-` 账号日志行立即产生一条，必须且只能包含：`at`（行上写的时间，按本机时区解析，以 UTC、RFC 3339、6 位小数表示）、`email`、`source`（来源 `IP:端口`，IPv6 带方括号；经中转时是中转机）、`network`（目标的 `tcp`/`udp`；行上没写时为空串）、`host`（目标域名或 IP，只含字母、数字与 `.-_:`，最长 255）、`port`、`outbound`（出站标签，最长 128）、`blocked`（该出站在 Xray 正在运行的配置里协议为 `blackhole`，与名字无关）。
 - **结束记录**：某行绑定的 TCP 连接按上文账本确认关闭并再保留 30 秒后，同一行再发一条，另带 `ended_at`、`up`、`down`（这条连接建立以来的全部字节，认出归属之前的也算：账本每 0.5 秒读一次它的 `tcp_info`，`bytes_acked` 为下行、`bytes_received` 为上行，都含协议开销，关闭时按内核的关闭通知补上最后一段，通知丢失时少计最后不到 0.5 秒）与 `requests`（日志在这条连接上记下的请求数，含绑定的那一行；多路复用时大于 1，流量属于整条连接而不是第一个目标）。这四个字段同时出现或同时缺失；结束记录的 `network` 与开始记录相同，行上没写时为 `tcp`（这样的行是它那条 TCP 连接上的 TCP 请求）。没有绑定 TCP 连接的行（UDP 流、未认出的连接）只有开始记录；Agent 启动时已开着的连接也没有结束记录：启动前它上面有过哪些请求已不可知，流量分不到具体目标。
 - Cloud 以节点、`at` 与 `source` 识别一条记录：开始记录重复到达不改变任何东西，结束记录补上结束字段，先到也可以。所以重发和 Agent 重启后补发都没有副作用。
-- **重启补读**：打开日志时读到的旧行（Agent 启动或日志重新打开）里，时间不早于已写进队列的最后一行（`state.json` 的 `last_line_at`）的照常产生开始记录，与上一个进程发过的重复部分由 Cloud 去重，更早的不再产生；所以 Agent 停止、更新期间写下的行也有记录。打开日志时最多读日志末尾 4 MiB 和 3x-ui 副本末尾，重启后读到的第一行晚于 `last_line_at` 时记 `log_missed` 缺口。第一次开启模块时没有 `state.json`，旧行都不产生记录，也不记缺口。旧行照常用来认出仍开着的连接（同时收 TCP 和 UDP 的入站除外），但 Agent 启动时就开着的连接没有结束记录（见上文结束记录）；停止前 30 秒内关闭的连接（账本还为晚到的行留着它）也没有结束记录。
-- **待发送队列**：记录按产生顺序追加到 `/var/lib/akastr-agent/connection_records/queue.jsonl`，每 10 秒（攒满 1000 条时立即）写入并同步到磁盘一次；同目录的 `state.json` 记队列在文件里的起点、`last_line_at` 和尚未确认的缺口，都在所记内容写入之后、被覆盖之前更新，丢掉的记录与其缺口一起保存，所以任何时刻崩溃最多让一部分记录重发。目录 `0700`、文件 `0600`。已回执的部分多于剩下的队列时，把队列挪到文件开头并截掉其余，所以队列文件就是全部占用，最多 200 MiB；写满时丢掉较早的一半，好让其余挪到开头；所在文件系统剩余空间不足 1 GiB 时不再写入新记录，免得写满磁盘影响 Xray 与 3x-ui；两种都记 `backlog_full` 缺口。连续丢掉的记录并成一个缺口，缺口满 100 项后同类合并。去掉模块时删除整个目录。
+- **重启补读**：打开日志时读到的旧行（Agent 启动或日志重新打开）里，时间不早于已写进队列的最后一行（`state.json` 的 `last_line_at`）的照常产生开始记录，与上一个进程发过的重复部分由 Cloud 去重，更早的不再产生；所以 Agent 停止、更新期间写下的行也有记录。打开日志时最多读日志末尾 4 MiB 和还没删的旧文件末尾，重启后读到的第一行晚于 `last_line_at` 时记 `log_missed` 缺口。第一次开启模块时没有 `state.json`，旧行都不产生记录，也不记缺口。旧行照常用来认出仍开着的连接（同时收 TCP 和 UDP 的入站除外），但 Agent 启动时就开着的连接没有结束记录（见上文结束记录）；停止前 30 秒内关闭的连接（账本还为晚到的行留着它）也没有结束记录。
+- **待发送队列**：记录按产生顺序追加到 `/var/lib/akastr-agent/connection_records/queue.jsonl`，每 10 秒（攒满 1000 条时立即）写入并同步到磁盘一次；同目录的 `state.json` 记队列在文件里的起点、`last_line_at` 和尚未确认的缺口，都在所记内容写入之后、被覆盖之前更新，丢掉的记录与其缺口一起保存，所以任何时刻崩溃最多让一部分记录重发。目录 `0700`、文件 `0600`。已回执的部分多于剩下的队列时，把队列挪到文件开头并截掉其余，所以队列文件就是全部占用，最多 200 MiB；写满时丢掉较早的一半，好让其余挪到开头；所在文件系统剩余空间不足 1 GiB 时不再写入新记录，免得写满磁盘影响 Xray；两种都记 `backlog_full` 缺口。连续丢掉的记录并成一个缺口，缺口满 100 项后同类合并。去掉模块时删除整个目录。
 - **发送与回执**：同一时间只有一批等待回执，取自队列开头，附带尚未确认的缺口；未确认的批次在下一次定时或连接 ready 时以同一 `report_id` 重发，Agent 重启后换一个 `report_id` 重发。收到回执后，这批记录与缺口才从队列删除。Cloud 对格式不对、或数据库拒收其中数据的一批，记一条 `batch_rejected` 缺口后照常回执，免得落盘的批次无限重发；其他数据库错误不回执、结束连接，Agent 重连后重发。
-
-`routing.outbound_health`（出站检测，开了 `routing` 模块的节点才发）每 5 分钟一轮，Agent 启动后先测一轮：读面板的 Xray 模板，对其中每个 `ak-o-` 出站依次调用 3x-ui 2.9.4 的出站测试（`POST panel/xray/testOutbound`，表单 `outbound` 为这个出站，`allOutbounds` 为模板的全部出站，与面板自己的测试页相同）。面板为此临时起一个 Xray，经这个出站访问面板设置里的出站测试地址，不碰正在运行的 Xray；面板同一时间只做一个测试。出站检测用自己的面板会话，测试的几秒不挡住其他模块的面板调用。`outbounds` 按模板顺序列出每个 `ak-o-` 出站，每项必须且只能包含 `tag`、`up`、`delay_ms`：
-
-- 测通：`up` 为 true，`delay_ms` 为面板测得的毫秒数（第二次请求的耗时）；
-- 经出站的请求失败（面板错误以 `Request failed` 开头）：`up` 为 false，`delay_ms` 为 null；
-- 面板没能测（已有测试在运行、临时 Xray 没起来、面板调用失败）：两者都为 null，不代表出站好坏。
-
-模板里没有 `ak-o-` 出站时 `outbounds` 为空数组；读不到模板的一轮不发。面板的错误原文可能含出站服务器地址，不上报、不写日志。只保留最新一轮，未确认的上一轮被新一轮取代，同一轮在连接 ready 时原样重发。
 
 `firewall.status`（开了 `firewall` 模块的节点才发，模式为 `off` 时也发）每分钟一次，连接 ready 后立即发；只保留最新一份，未确认的旧一份原样重发，内容变了才被取代；读不出节点上装着什么表的一分钟不发。data 必须且只能包含：
 
 - `mode`：节点此刻实际装着的模式（`off`/`observe`/`enforce`）；没有本模块的表、没有 `nft` 或没有加载 nf_tables 时为 `off`。
 - `ssh_ports`：sshd 进程实际在监听、且不只在回环或链路本地地址上的 TCP 端口，升序，最多 16 个；认不出（例如 sshd 由 socket 单元启动）时为空数组。
-- `panel_port`：开了 `xui` 时面板地址里的端口，否则 null。
+- `panel_port`：固定为 null，节点上不再有面板。
 - `listening`：不只监听回环或链路本地地址的 TCP 监听端口和未连接的 UDP 端口，每项 `protocol`、`port`，按协议、端口排序，最多 256 项。DHCP 客户端收回答的 UDP 68、546 不列：它们的回包已由保底或已建立连接放行，不是要决定放不放的服务。
 - `conntrack`：`count` 与 `max`；连接跟踪没加载时为 null。
 - `hits`：`final`、`ceiling`、`truncated`。`final` 每项为 `protocol`、`packets`，TCP/UDP 另带 `port`，`icmp`/`icmpv6` 另带 `type`，其他协议的 `protocol` 是十进制协议号；`ceiling` 每项为 `source`、`protocol`、`port`、`packets`。`truncated` 为 true 表示某个记录集合已满，有命中没记下。没有表时都为空。
@@ -353,8 +404,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 
 `node.software`（每个 Agent 都发，不属于任何模块）每 5 分钟一次，连接 ready 后立即发；只保留最新一份，未确认的旧一份原样重发，内容变了才被取代。data 必须且只能包含：
 
-- `unit_current`：`/etc/systemd/system/akastr-agent.service` 是否与本版本安装器写出的内容逐字相同。自动更新不改这个文件，只有重跑安装命令才会改写，所以版本改了 unit 后，没重装的节点为 false。
-- `xui`：没开 `xui` 模块时为 null；开了时为 `panel`、`xray`、`tested_panel`、`tested_xray`。`panel` 是启动这个 Xray 的 3x-ui 程序 `x-ui -v` 输出的版本，`xray` 是该 Xray 程序 `version` 输出第一行的版本号；读不到（例如 Xray 没在运行）时为 null。两者每个 Xray 进程只读一次，切换 Xray 版本或更新面板都会重启它。`tested_panel`、`tested_xray` 是本 Agent 测过的版本（见 [`xui`](#xui)），Cloud 拿实际版本与它们比较，不另存一份。
+- `unit_current`：`/etc/systemd/system/akastr-agent.service`，以及开了 `xray` 模块时的 `akastr-xray.service`，是否与本版本安装器写出的内容逐字相同。自动更新不改这个文件，只有重跑安装命令才会改写，所以版本改了 unit 后，没重装的节点为 false。
 
 ## IP 观察、ChangeIP 与 IPv4 核对
 
@@ -375,7 +425,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 - 协议固定为 `2026-11-01.v12`，不自动降级，也不接受协议之外的字段。
 - bootstrap/enrollment 使用机器 token，WSS 与更新检查只使用本地 Ed25519 private key；机器 token 不进入 WSS query、frame、更新请求或服务端日志。
 - 后台安装命令可以包含长期机器 token，但不得包含 SOCKS5 password 或 ChangeIP bearer；token 不得写入 URL。
-- 上报和普通日志不得含密码、私钥、原始链接或脚本输出；例外是 `xui.backup` 上报，它就是用来保存服务端私钥的，Cloud 须加密保存、不写日志。受管客户端凭据只出现在 Cloud 下发的 `state.put` 中，以及 `settings` 无法解析而原样带上的 `xui.backup` 中；Agent 不写入磁盘或日志。
+- 上报和普通日志不得含密码、私钥、原始链接或脚本输出。入站私钥、入站密码与账号凭据只出现在 Cloud 下发的 `state.put` 中，在节点上只写进 Xray 的配置文件（只有 root 和 Xray 的账号能读），不进日志。
 - 公网 IPv4 字段拒绝 private、loopback、link-local、CGNAT、文档/基准测试、组播和保留网段。
 - Agent 不实现任意命令、远程 shell 或 HTTP 控制端点；唯一例外是默认关闭的 `diagnostics` 模块，它只在[诊断](#诊断)所述的只读沙盒里运行脚本。
 - 修改认证、消息字段、持久 payload 或发布边界时，仍须按 Cloud ADR 0024 在实施前批准；共享契约变化核对双方实现，仅修改实际受影响的一侧或双方。跨仓库验证范围见 Cloud `docs/AGENT_INTEGRATION.md`。
