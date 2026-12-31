@@ -46,16 +46,17 @@ type versions struct {
 
 // New sends node.software every five minutes and when a session becomes
 // ready; xui says whether the node runs the xui module.
-func New(paths layout.Layout, xui bool) *module.Latest {
-	r := &reader{paths: paths, xui: xui}
+func New(paths layout.Layout, xui, xray bool) *module.Latest {
+	r := &reader{paths: paths, xui: xui, runsXray: xray}
 	return module.NewLatest(Kind, interval, r.read)
 }
 
 // reader is used by one reporter goroutine alone. Both versions are read once
 // per Xray process: switching Xray or updating the panel restarts it.
 type reader struct {
-	paths layout.Layout
-	xui   bool
+	paths    layout.Layout
+	xui      bool
+	runsXray bool
 
 	pid         string
 	panel, xray *string
@@ -63,12 +64,17 @@ type reader struct {
 }
 
 func (r *reader) read(ctx context.Context) ([]byte, error) {
-	installed, err := os.ReadFile(r.paths.UnitFile)
-	data := report{UnitCurrent: err == nil && string(installed) == r.paths.Unit()}
+	data := report{UnitCurrent: matches(r.paths.UnitFile, r.paths.Unit(r.runsXray)) &&
+		(!r.runsXray || matches(r.paths.Xray.UnitFile, r.paths.Xray.Unit()))}
 	if r.xui {
 		data.XUI = r.versions(ctx)
 	}
 	return json.Marshal(data)
+}
+
+func matches(path, unit string) bool {
+	installed, err := os.ReadFile(path)
+	return err == nil && string(installed) == unit
 }
 
 func (r *reader) versions(ctx context.Context) *versions {

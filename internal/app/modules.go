@@ -23,6 +23,7 @@ import (
 	"github.com/akastrmix/akastr-agent/internal/modules/routing"
 	"github.com/akastrmix/akastr-agent/internal/modules/socks5"
 	"github.com/akastrmix/akastr-agent/internal/modules/software"
+	"github.com/akastrmix/akastr-agent/internal/modules/xray"
 	"github.com/akastrmix/akastr-agent/internal/modules/xui"
 	"github.com/akastrmix/akastr-agent/internal/panel"
 	"github.com/akastrmix/akastr-agent/internal/xray/accesslog"
@@ -38,6 +39,7 @@ type modules struct {
 	socks5      *socks5.Config
 	runner      *ipqualityrunner.Config
 	xui         *xui.Config
+	xray        *xray.Config
 	rateLimit   *ratelimit.Config
 	records     *connectionrecords.Config
 	routing     *routing.Config
@@ -55,6 +57,8 @@ func parseModules(sections map[string]json.RawMessage) (modules, error) {
 		switch name {
 		case xui.Name:
 			m.xui, err = parseSection(xui.ParseConfig, raw)
+		case xray.Name:
+			m.xray, err = parseSection(xray.ParseConfig, raw)
 		case ipwatch.Name:
 			m.ipWatch, err = parseSection(ipwatch.ParseConfig, raw)
 		case changeip.Name:
@@ -148,6 +152,7 @@ func (m modules) leftovers(paths layout.Layout, sweeper *module.Cleanup) []lefto
 		{m.rateLimit == nil, ratelimit.Leftovers()},
 		{m.records == nil, connectionrecords.Leftovers(paths.ModuleDir(connectionrecords.Name))},
 		{m.firewall == nil, firewall.Leftovers(paths.ModuleDir(firewall.Name))},
+		{m.xray == nil, xray.Leftovers(paths.Xray)},
 		{true, sweeper},
 	}
 }
@@ -211,6 +216,11 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 			runtime.workers = append(runtime.workers, limiter)
 		}
 	}
+	if m.xray != nil {
+		service := xray.New(paths.Xray)
+		runtime.desired.Add(xray.Name, service)
+		runtime.workers = append(runtime.workers, service)
+	}
 	if m.firewall != nil {
 		filter, err := firewall.New(paths.ModuleDir(firewall.Name), m.controlEndpoint)
 		if err != nil {
@@ -227,7 +237,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 	if m.metrics != nil {
 		runtime.reporters = append(runtime.reporters, metrics.New())
 	}
-	runtime.reporters = append(runtime.reporters, software.New(paths, m.xui != nil))
+	runtime.reporters = append(runtime.reporters, software.New(paths, m.xui != nil, m.xray != nil))
 	sweeper := diagnostics.NewSweeper()
 	for _, item := range m.leftovers(paths, sweeper) {
 		if item.run {
@@ -235,7 +245,7 @@ func (m modules) build(paths layout.Layout, runtime *Runtime) error {
 		}
 	}
 	if m.diagnostics != nil {
-		runtime.addQueries(diagnostics.New(sweeper.Done(), filepath.Dir(paths.IdentityFile)))
+		runtime.addQueries(diagnostics.New(sweeper.Done(), filepath.Dir(paths.IdentityFile), paths.Xray.ConfigDir()))
 	}
 	if m.ipWatch != nil {
 		observer := ipwatch.New()

@@ -37,7 +37,10 @@ type Options struct {
 	HTTPClient *http.Client
 	System     System
 	LookPath   func(string) (string, error)
-	Output     io.Writer
+	// XrayUser finds the IDs of the Xray service's user, ErrNoUser when there
+	// is none.
+	XrayUser func() (uid, gid int, err error)
+	Output   io.Writer
 }
 
 func Install(ctx context.Context, o Options) error {
@@ -122,10 +125,15 @@ func Install(ctx context.Context, o Options) error {
 	if err := update.ForgetAttempts(o.Layout); err != nil {
 		return err
 	}
-	if err := layout.WriteFile(o.Layout.UnitFile, []byte(o.Layout.Unit()), 0o644); err != nil {
+	if model.RunsXray() {
+		if err := installXray(ctx, o); err != nil {
+			return fmt.Errorf("set up the Xray service: %w", err)
+		}
+	}
+	if err := layout.WriteFile(o.Layout.UnitFile, []byte(o.Layout.Unit(model.RunsXray())), 0o644); err != nil {
 		return err
 	}
-	resetFailed(ctx, o.System)
+	resetFailed(ctx, o.System, serviceName)
 	for _, command := range [][]string{
 		{"systemctl", "daemon-reload"},
 		{"systemctl", "enable", serviceName},
@@ -193,11 +201,11 @@ func installHostPackages(ctx context.Context, o Options, model *app.Model) error
 	return nil
 }
 
-// resetFailed clears a failed state the service holds. Asked of a unit that
+// resetFailed clears a failed state the unit holds. Asked of a unit that
 // is not failed, systemctl prints an error, which reads as a failed install.
-func resetFailed(ctx context.Context, system System) {
-	if system(ctx, "systemctl", "is-failed", "--quiet", serviceName) == nil {
-		_ = system(ctx, "systemctl", "reset-failed", serviceName)
+func resetFailed(ctx context.Context, system System, unit string) {
+	if system(ctx, "systemctl", "is-failed", "--quiet", unit) == nil {
+		_ = system(ctx, "systemctl", "reset-failed", unit)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akastrmix/akastr-agent/internal/module"
 	"github.com/akastrmix/akastr-agent/internal/protocol"
 )
 
@@ -239,5 +240,51 @@ func TestResultOfAKeyRetiredDuringApplyIsNotReported(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if sent := log.take(); len(sent) != 0 {
 		t.Fatalf("status of a retired key was sent: %v", sent)
+	}
+}
+
+// wakingModule asks for its next pass itself.
+type wakingModule struct {
+	recordingModule
+	again chan struct{}
+}
+
+func (m *wakingModule) Wake() <-chan struct{} { return m.again }
+
+// A key still waiting for a download must not be reported as done, nor as
+// failed: Cloud would alert for every first installation. Its pass comes when
+// the module asks, long before the next recheck.
+func TestPendingKeyIsReportedOnlyOnceSettled(t *testing.T) {
+	m := &wakingModule{recordingModule: recordingModule{fail: map[string]string{"3": module.Pending}}, again: make(chan struct{}, 1)}
+	engine := New()
+	engine.Add("xui", m)
+	u := engine.units["xui"]
+	u.settle, u.recheck, u.retry = time.Millisecond, time.Hour, time.Hour
+	log := &statusLog{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { engine.Run(ctx, log.send); close(done) }()
+	defer func() { cancel(); <-done }()
+	for _, key := range []string{"3", "5"} {
+		if err := engine.Put(put(key, 1, `{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := engine.Keys(protocol.StateKeys{Module: "xui", Keys: []string{"3", "5"}}); err != nil {
+		t.Fatal(err)
+	}
+	var sent []protocol.StateStatus
+	eventually(t, func() bool { sent = append(sent, log.take()...); return len(sent) > 0 })
+	if len(sent) != 1 || sent[0].Key != "5" || sent[0].ErrorCode != "" {
+		t.Fatalf("sent %+v", sent)
+	}
+	m.mu.Lock()
+	m.fail = nil
+	m.mu.Unlock()
+	m.again <- struct{}{}
+	sent = nil
+	eventually(t, func() bool { sent = append(sent, log.take()...); return len(sent) > 0 })
+	if len(sent) != 1 || sent[0].Key != "3" || sent[0].ErrorCode != "" {
+		t.Fatalf("sent %+v", sent)
 	}
 }

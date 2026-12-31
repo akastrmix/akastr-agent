@@ -46,7 +46,8 @@ func TestSandboxReadsButChangesNothingAndLeavesNothing(t *testing.T) {
 	marker := "akastr-diagnostics-test-" + protocol.NewUUID()
 	script := `
 head -c1 /etc/shadow >/dev/null && echo read-ok
-test -e ` + filepath.Join(runner.identityDir, "identity.json") + ` || echo identity-hidden
+test -e ` + filepath.Join(runner.secretDirs[0], "secret") + ` || echo identity-hidden
+test -e ` + filepath.Join(runner.secretDirs[1], "secret") + ` || echo xray-hidden
 touch /etc/` + marker + ` 2>/dev/null || echo write-denied
 touch /var/lib/` + marker + ` 2>/dev/null || echo state-denied
 kill -0 1 2>/dev/null || echo signal-denied
@@ -65,7 +66,7 @@ exit 3`
 	if result.Code != "completed" || result.ExitCode == nil || *result.ExitCode != 3 {
 		t.Fatalf("result=%+v", summary(result))
 	}
-	for _, want := range []string{"read-ok", "identity-hidden", "write-denied", "state-denied", "signal-denied",
+	for _, want := range []string{"read-ok", "identity-hidden", "xray-hidden", "write-denied", "state-denied", "signal-denied",
 		"local-port-denied", "tmp-closed", "temp-in-memory", "shm-writable", "temp-private", "journal-write-denied",
 		"journal-read-ok"} {
 		if !strings.Contains(result.Stdout, want) {
@@ -160,15 +161,19 @@ func sandboxRunner(t *testing.T) *Runner {
 	close(swept)
 	// A stand-in identity outside /tmp, which the sandbox closes anyway, so
 	// only the identity block can hide it, on any machine.
-	identityDir, err := os.MkdirTemp("/run", "akastr-diagnostics-test-")
-	if err != nil {
-		t.Fatal(err)
+	var secretDirs []string
+	for range 2 {
+		dir, err := os.MkdirTemp("/run", "akastr-diagnostics-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		if err := os.WriteFile(filepath.Join(dir, "secret"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		secretDirs = append(secretDirs, dir)
 	}
-	t.Cleanup(func() { os.RemoveAll(identityDir) })
-	if err := os.WriteFile(filepath.Join(identityDir, "identity.json"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return New(swept, identityDir)
+	return New(swept, secretDirs...)
 }
 
 func requireSandbox(t *testing.T) {

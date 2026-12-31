@@ -38,6 +38,9 @@ func (m *Model) HostRequirements() (commands, packages []string) {
 	return m.modules.hostCommands()
 }
 
+// RunsXray says whether the installer must provide the Xray service.
+func (m *Model) RunsXray() bool { return m.modules.xray != nil }
+
 // Prepare fetches pinned module assets and checks that this binary can run the
 // configuration here. Installers and update candidates run it before switching.
 func Prepare(ctx context.Context, model *Model, paths layout.Layout, client *http.Client) error {

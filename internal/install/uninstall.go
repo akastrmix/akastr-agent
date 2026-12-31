@@ -13,9 +13,10 @@ import (
 )
 
 // Uninstall removes the Agent from this machine: its service, what its modules
-// left outside the process (the firewall table and the forwarding it opened,
-// rate limit rules, diagnostics units) and every Agent file, the identity and
-// execution records included. It is safe to rerun after a failure.
+// left outside the process (the Xray service, the firewall table and the
+// forwarding it opened, rate limit rules, diagnostics units) and every Agent
+// file, the identity and execution records included. It is safe to rerun
+// after a failure.
 func Uninstall(ctx context.Context, paths layout.Layout, system System, output io.Writer) error {
 	lock, err := paths.Lock()
 	if err != nil {
@@ -38,7 +39,13 @@ func Uninstall(ctx context.Context, paths layout.Layout, system System, output i
 	}
 	if installed {
 		// A unit that failed once stays listed as failed after its file is gone.
-		resetFailed(ctx, system)
+		resetFailed(ctx, system, serviceName)
+	}
+	xrayInstalled, err := removeXray(ctx, paths.Xray, system)
+	if err != nil {
+		return err
+	}
+	if installed || xrayInstalled {
 		if err := os.Remove(paths.UnitFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

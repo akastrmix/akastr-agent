@@ -50,6 +50,17 @@ type Desired interface {
 	Apply(ctx context.Context, targets map[string]json.RawMessage) (map[string]string, error)
 }
 
+// Pending is the code Apply returns for a key it cannot judge yet because
+// work outside Apply, such as a download, is still under way. Cloud is sent
+// nothing for it, and the module asks for another pass once that work is done.
+const Pending = "pending"
+
+// Waker is a Desired module that asks for a pass itself: one runs at once
+// whenever the channel delivers.
+type Waker interface {
+	Wake() <-chan struct{}
+}
+
 // Publish sends one report on the current control session.
 type Publish func(protocol.ReportBody) error
 

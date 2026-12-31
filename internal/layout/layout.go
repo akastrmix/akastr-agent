@@ -57,10 +57,16 @@ func Default() Layout {
 	}
 }
 
-// Unit is the systemd unit this release installs. A node reports whether its
-// UnitFile still matches it: only a reinstall rewrites the file.
-func (l Layout) Unit() string {
+// Unit is the systemd unit this release installs, on a node that runs the xray
+// module or not. A node reports whether its UnitFile still matches it: only a
+// reinstall rewrites the file.
+func (l Layout) Unit(xray bool) string {
 	current := l.Current()
+	writable := l.StateDir + " " + l.Root
+	if xray {
+		// Without the directory the service still has to start.
+		writable += " -" + l.Xray.Dir
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Akastr Agent
 After=network-online.target
@@ -80,7 +86,7 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=%s %s
+ReadWritePaths=%s
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -90,7 +96,7 @@ MemoryDenyWriteExecute=true
 
 [Install]
 WantedBy=multi-user.target
-`, SlotBinary(current), SlotConfig(current), l.StateDir, l.Root)
+`, SlotBinary(current), SlotConfig(current), writable)
 }
 
 func (l Layout) JournalFile() string { return filepath.Join(l.StateDir, "operations", "state.json") }

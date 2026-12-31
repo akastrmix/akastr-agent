@@ -226,3 +226,34 @@ func TestMaskHidesCredentials(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// On the night x-ui is stopped, Xray is ready beforehand, touches nothing of
+// it, and takes over within seconds of the last port coming free.
+func TestStartWaitsForTheLastPort(t *testing.T) {
+	n := newNode(t)
+	n.taken[listenPort{"tcp", 443}], n.taken[listenPort{"udp", 8443}] = "xray-linux-amd64", "xray-linux-amd64"
+	if codes := n.apply(twoInbounds); codes != idA+" xray_port_taken\n"+idB+" xray_port_taken\nforwards xray_apply_failed\nrouting xray_apply_failed" {
+		t.Fatalf("codes %q", codes)
+	}
+	if n.runs != 0 || n.tests != 1 || !strings.Contains(n.m.reason, "TCP 443（xray-linux-amd64）、UDP 8443（xray-linux-amd64）") {
+		t.Fatalf("%d starts, %d tests, reason %q", n.runs, n.tests, n.m.reason)
+	}
+	delete(n.taken, listenPort{"tcp", 443})
+	if n.m.portsFree() {
+		t.Fatal("one port is still taken")
+	}
+	delete(n.taken, listenPort{"udp", 8443})
+	if !n.m.portsFree() {
+		t.Fatal("all ports are free")
+	}
+	n.expect(twoInbounds)
+	if n.runs != 1 || n.m.portsFree() {
+		t.Fatalf("%d starts", n.runs)
+	}
+	// Later a taken port is no reason to wait: what runs goes on.
+	n.taken[listenPort{"tcp", 9000}] = "nginx"
+	n.apply(with(twoInbounds, inB, ssTarget("9000", "tcp", carolS)))
+	if n.m.waiting != nil {
+		t.Fatal("waiting while Xray runs")
+	}
+}

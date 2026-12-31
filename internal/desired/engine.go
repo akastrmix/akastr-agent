@@ -49,6 +49,8 @@ type unit struct {
 	name   string
 	module module.Desired
 	wake   chan struct{}
+	// again delivers when the module asks for a pass itself; nil if it never does.
+	again <-chan struct{}
 	// Timing is fixed in production; tests shorten it.
 	settle, recheck, retry time.Duration
 
@@ -65,11 +67,15 @@ func New() *Engine {
 
 // Add registers the Desired module configured under name.
 func (e *Engine) Add(name string, m module.Desired) {
-	e.units[name] = &unit{
+	u := &unit{
 		name: name, module: m, wake: make(chan struct{}, 1),
 		settle: settleDelay, recheck: recheckDelay, retry: firstRetry,
 		targets: map[string]target{}, invalid: map[string]int64{}, sent: map[string]status{},
 	}
+	if waker, ok := m.(module.Waker); ok {
+		u.again = waker.Wake()
+	}
+	e.units[name] = u
 }
 
 func (e *Engine) unit(name string) (*unit, error) {
@@ -197,6 +203,7 @@ func (u *unit) run(ctx context.Context, send Send) {
 			case <-u.wake:
 			default:
 			}
+		case <-u.again:
 		case <-timer.C:
 		}
 		next := u.recheck
@@ -248,7 +255,9 @@ func (u *unit) pass(ctx context.Context, send Send) bool {
 		slog.Warn("target state not fully applied", "module", u.name, "code", err.Error())
 	}
 	for key, result := range results {
-		if code := codes[key]; code != "" {
+		if code := codes[key]; code == module.Pending {
+			delete(results, key)
+		} else if code != "" {
 			result.code = code
 			results[key] = result
 			failed = true

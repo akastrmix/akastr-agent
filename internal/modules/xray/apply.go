@@ -33,6 +33,7 @@ const (
 // nothing of another's change.
 func (m *Module) Apply(ctx context.Context, raw map[string]json.RawMessage) (map[string]string, error) {
 	p := newPass(raw)
+	m.wait(nil)
 	stored := m.stored()
 	documents := []document{stored.document}
 	defer func() { m.explain(p.reason(documents...)) }()
@@ -209,6 +210,9 @@ func (m *Module) choose(ctx context.Context, p *pass, t targets, want settings, 
 			}
 		}
 		slices.Sort(busy)
+		if running == nil {
+			m.wait(allPorts(ports))
+		}
 		p.because("端口被别的程序占用：" + strings.Join(busy, "、"))
 		p.fail(p.changed(want, inEffect), codeApplyFailed, "")
 		return settings{}, false

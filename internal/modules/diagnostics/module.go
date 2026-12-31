@@ -99,10 +99,10 @@ type Result struct {
 
 // Runner answers diagnostics.run, one script at a time.
 type Runner struct {
-	swept       <-chan struct{}
-	identityDir string
-	timeLimit   time.Duration
-	localBlock  []string
+	swept      <-chan struct{}
+	secretDirs []string
+	timeLimit  time.Duration
+	localBlock []string
 
 	mu      sync.Mutex
 	running bool
@@ -111,13 +111,14 @@ type Runner struct {
 var _ module.Queries = (*Runner)(nil)
 
 // New returns a runner that starts scripts once swept closes: the sweeper has
-// stopped what an earlier process left running. identityDir holds the node's
-// key, which lets anyone act as this node towards Cloud; no diagnosis needs
-// it, so it is hidden from paths, where a careless search would print it. A
-// script bent on it could still open it by file handle (CAP_DAC_READ_SEARCH),
-// but whoever sends scripts already reaches production as root (ADR 0102).
-func New(swept <-chan struct{}, identityDir string) *Runner {
-	return &Runner{swept: swept, identityDir: identityDir, timeLimit: timeLimit, localBlock: localBlock}
+// stopped what an earlier process left running. secretDirs hold the node's
+// key, which lets anyone act as this node towards Cloud, and the private keys
+// and accounts of its Xray; no diagnosis needs them, so they are hidden from
+// paths, where a careless search would print them. A script bent on it could
+// still open them by file handle (CAP_DAC_READ_SEARCH), but whoever sends
+// scripts already reaches production as root (ADR 0102).
+func New(swept <-chan struct{}, secretDirs ...string) *Runner {
+	return &Runner{swept: swept, secretDirs: secretDirs, timeLimit: timeLimit, localBlock: localBlock}
 }
 
 func (r *Runner) Types() (string, string) { return RequestType, ResultType }
@@ -267,7 +268,6 @@ func (r *Runner) sandboxArguments(unit, script string, probePort int) []string {
 		"--property=PrivateDevices=yes",
 		// Reading the journal stays possible; writing to it would outlive the unit.
 		"--property=InaccessiblePaths=-/run/systemd/journal",
-		"--property=InaccessiblePaths=-" + r.identityDir,
 		"--property=RuntimeMaxSec=" + runtimeMax,
 		// Nothing a read-only script does needs a graceful stop.
 		"--property=TimeoutStopSec=5s",
@@ -275,6 +275,9 @@ func (r *Runner) sandboxArguments(unit, script string, probePort int) []string {
 		"--property=CPUQuota=50%",
 		"--property=TasksMax=64",
 		"--setenv=" + scriptVariable + "=" + script,
+	}
+	for _, dir := range r.secretDirs {
+		arguments = append(arguments, "--property=InaccessiblePaths=-"+dir)
 	}
 	arguments = append(arguments, r.localBlock...)
 	return append(arguments, "/bin/bash", "-c", probeAndRun, "akastr-diagnostics", strconv.Itoa(probePort))

@@ -157,3 +157,56 @@ func TestInstallRefusesStateWithoutIdentity(t *testing.T) {
 		t.Fatalf("Install() error = %v enrolled=%q", err, control.enrolledKey)
 	}
 }
+
+// Rerunning the command on a node with the xray module repairs its service
+// and leaves what the Agent keeps there; a node without the module gets none
+// of it.
+func TestInstallProvidesTheXrayService(t *testing.T) {
+	root := t.TempDir()
+	options, control, commands := testInstall(t, root)
+	paths := layout.Xray{Dir: filepath.Join(root, "xray"), RunDir: "/run/akastr-xray", UnitFile: filepath.Join(root, "akastr-xray.service")}
+	options.Layout.Xray = paths
+	if err := Install(t.Context(), options); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(paths.UnitFile); err == nil || strings.Contains(strings.Join(*commands, "\n"), "useradd") {
+		t.Fatal("a node without the module got the Xray service")
+	}
+	if _, err := os.Stat(paths.Dir); err == nil {
+		t.Fatal("a node without the module got Xray's directories")
+	}
+
+	control.payload = bytes.Replace(control.payload, []byte(`"modules":{`), []byte(`"modules":{"xray":{},`), 1)
+	created := false
+	options.XrayUser = func() (int, int, error) {
+		if !created {
+			created = true
+			return 0, 0, ErrNoUser
+		}
+		return os.Getuid(), os.Getgid(), nil
+	}
+	for range 2 {
+		if err := Install(t.Context(), options); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, paths.ConfigFile(), "accounts")
+	}
+	if unit, _ := os.ReadFile(paths.UnitFile); string(unit) != paths.Unit() {
+		t.Fatalf("unit:\n%s", unit)
+	}
+	if unit, _ := os.ReadFile(options.Layout.UnitFile); string(unit) != options.Layout.Unit(true) {
+		t.Fatalf("Agent unit:\n%s", unit)
+	}
+	if stored, _ := os.ReadFile(paths.ConfigFile()); string(stored) != "accounts" {
+		t.Fatal("the stored configuration is gone")
+	}
+	for dir, mode := range map[string]os.FileMode{paths.Dir: 0o755, paths.ProgramDir(): 0o755, paths.ConfigDir(): 0o750, paths.LogDir(): 0o750} {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v %v", dir, info, err)
+		}
+	}
+	all := strings.Join(*commands, "\n")
+	if strings.Count(all, "useradd") != 1 || strings.Contains(all, "start akastr-xray") || strings.Contains(all, "enable akastr-xray") {
+		t.Fatalf("commands:\n%s", all)
+	}
+}

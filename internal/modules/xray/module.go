@@ -43,7 +43,11 @@ type Module struct {
 	// restarted one a restart did not bring to it.
 	suspect, restarted repair
 
+	wake chan struct{}
+
 	mu sync.Mutex
+	// waiting are the ports Xray would start on if other programs left them.
+	waiting []listenPort
 	// reason is why targets are not in effect, as of the last pass.
 	reason string
 }
@@ -51,7 +55,8 @@ type Module struct {
 var _ module.Desired = (*Module)(nil)
 
 func New(paths layout.Xray) *Module {
-	return &Module{paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray, verifyWait: verifyWait}
+	return &Module{paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray,
+		verifyWait: verifyWait, wake: make(chan struct{}, 1)}
 }
 
 func (m *Module) explain(reason string) {
