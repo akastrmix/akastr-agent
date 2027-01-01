@@ -1,7 +1,7 @@
 {
  "inbounds": [
   {
-   "tag": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1f4dbaf4",
+   "tag": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1aa6f47d",
    "port": 443,
    "protocol": "vless",
    "settings": {
@@ -31,6 +31,10 @@
       "6ba85179e30d4fc2",
       ""
      ]
+    },
+    "sockopt": {
+     "tcpKeepAliveIdle": 60,
+     "tcpKeepAliveInterval": 30
     }
    },
    "sniffing": {

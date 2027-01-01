@@ -1,7 +1,7 @@
 {
  "inbounds": [
   {
-   "tag": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1f4dbaf4",
+   "tag": "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1aa6f47d",
    "port": 443,
    "protocol": "vless",
    "settings": {
@@ -27,6 +27,10 @@
       "6ba85179e30d4fc2",
       ""
      ]
+    },
+    "sockopt": {
+     "tcpKeepAliveIdle": 60,
+     "tcpKeepAliveInterval": 30
     }
    },
    "sniffing": {
@@ -52,9 +56,9 @@
  ],
  "rules": [
   {
-   "ruleTag": "ak-r-c2295332-1",
+   "ruleTag": "ak-r-beeb22d3-1",
    "inboundTag": [
-    "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1f4dbaf4",
+    "0b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10:443:t:1aa6f47d",
     "1b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10",
     "2b6a2c1e-5f1d-4c33-9a8e-2d7c4a1b9e10"
    ],
@@ -64,7 +68,7 @@
    "outboundTag": "blocked"
   },
   {
-   "ruleTag": "ak-r-c2295332-2",
+   "ruleTag": "ak-r-beeb22d3-2",
    "sourceIP": [
     "198.51.100.0/24"
    ],
@@ -79,7 +83,7 @@
    "outboundTag": "ak-o-jp"
   },
   {
-   "ruleTag": "ak-r-c2295332-default",
+   "ruleTag": "ak-r-beeb22d3-default",
    "network": "tcp,udp",
    "outboundTag": "ak-o-jp"
   }

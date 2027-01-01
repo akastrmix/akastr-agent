@@ -407,6 +407,12 @@ func TestRealXrayServesAndCutsOff(t *testing.T) {
 	}
 
 	hers, his, carols := longDownload(t, through(t, "127.0.0.1:2001", nil), web), longDownload(t, through(t, "127.0.0.1:2002", nil), web), longDownload(t, through(t, "127.0.0.1:2003", nil), web)
+	// Otherwise connections whose customer vanished stay for good. ss shows the
+	// timer only while nothing waits to be acknowledged.
+	waitFor(t, "keepalive on the customers' connections", func() bool {
+		out, err := exec.Command("ss", "-Htno", "state", "established", "( sport = :443 or sport = :8443 )").Output()
+		return err == nil && strings.Count(string(out), "timer:(keepalive,") == 3 && strings.Count(string(out), "\n") == 3
+	})
 	before, _ := h.process(t.Context())
 	// Alice expires while the owner's new rule is wrong.
 	expired := with(given, inA, reality(strings.Replace(alice, `"enabled":true`, `"enabled":false`, 1)+","+bob),

@@ -130,10 +130,21 @@ type login struct {
 }
 
 type stream struct {
-	Network  string  `json:"network"`
-	Security string  `json:"security"`
-	Reality  reality `json:"realitySettings"`
+	Network  string   `json:"network"`
+	Security string   `json:"security,omitempty"`
+	Reality  *reality `json:"realitySettings,omitempty"`
+	Socket   socket   `json:"sockopt"`
 }
+
+// socket has the kernel ask a silent client whether it is still there: after
+// a minute, then every half minute. Xray switches that off for what it accepts
+// unless told otherwise, and connections whose client vanished pile up.
+type socket struct {
+	KeepAliveIdle     int `json:"tcpKeepAliveIdle"`
+	KeepAliveInterval int `json:"tcpKeepAliveInterval"`
+}
+
+var keepAlive = socket{KeepAliveIdle: 60, KeepAliveInterval: 30}
 
 type reality struct {
 	Target      string   `json:"target"`
@@ -215,14 +226,15 @@ func newInbound(t inboundTarget) (i inbound, listens bool) {
 	case kindReality:
 		i.Protocol, i.Sniffing = "vless", sniff
 		i.Settings = inboundSettings{Decryption: "none"}
-		i.Stream = &stream{Network: "raw", Security: "reality", Reality: reality{
-			Target: t.Settings.Target, ServerNames: t.Settings.ServerNames, PrivateKey: t.Settings.PrivateKey, ShortIDs: t.Settings.ShortIDs}}
+		i.Stream = &stream{Network: "raw", Security: "reality", Reality: &reality{
+			Target: t.Settings.Target, ServerNames: t.Settings.ServerNames, PrivateKey: t.Settings.PrivateKey, ShortIDs: t.Settings.ShortIDs}, Socket: keepAlive}
 	case kindSS2022:
 		if len(clients) == 0 {
 			return inbound{}, false
 		}
 		i.Protocol, i.Sniffing = "shadowsocks", sniff
 		i.Settings = inboundSettings{Method: t.Settings.Method, Password: t.Settings.Password, Network: t.Settings.Network}
+		i.Stream = &stream{Network: "raw", Socket: keepAlive}
 		tcp, udp = strings.Contains(t.Settings.Network, "tcp"), strings.Contains(t.Settings.Network, "udp")
 	case kindMixed:
 		i.Protocol = "mixed"

@@ -185,7 +185,7 @@ Agent 自己管理一份官方 Xray：独立的系统服务 `akastr-xray.service
 
 下载地址由 Agent 按版本拼出，固定在 GitHub 的 `XTLS/Xray-core` 与 `Loyalsoldier/v2ray-rules-dat`，不接受别的网址。
 
-**固定设置**，不由 Cloud 下发：`direct` 为 freedom，先 IPv4、域名没有 IPv4 才用 IPv6；`blocked` 丢弃；路由 `domainStrategy` 为 `AsIs`；`vless_reality` 与 `ss2022` 开流量探测（`http`、`tls`、`quic`，`routeOnly`）；按用户统计流量；关闭内核直传，Vision 的下载随传随计；访问日志开启、不掩码地址；控制接口是本机 socket，权限 `0600`。
+**固定设置**，不由 Cloud 下发：`direct` 为 freedom，先 IPv4、域名没有 IPv4 才用 IPv6；`blocked` 丢弃；路由 `domainStrategy` 为 `AsIs`；`vless_reality` 与 `ss2022` 开流量探测（`http`、`tls`、`quic`，`routeOnly`），并开 TCP 保活（闲置 60 秒起探测，每 30 秒一次）；按用户统计流量；关闭内核直传，Vision 的下载随传随计；访问日志开启、不掩码地址；控制接口是本机 socket，权限 `0600`。
 
 **应用一次改动**
 
@@ -206,7 +206,7 @@ Agent 自己管理一份官方 Xray：独立的系统服务 `akastr-xray.service
 - 每分钟读一次 Xray 按用户的计数，只读不清零：同一个 Xray 进程加“这次 − 上次”，进程换过就加这次的全部。Agent 主动重启或停用 Xray 之前、以及自己停止时（机器关机时它先于 Xray 停止），先读一次并存盘；存不了盘就不主动重启。
 - 先存盘，后上报：`xray.status` 里的只能是已经写进磁盘的值。
 - 新条目在账号写进 Xray 之前建好，从 Xray 那一刻的读数起算（没有就是 0），`up` / `down` 从 0 开始：Xray 不会清掉被删账号的计数。目标里不再有的账号，从 Xray 删除后删掉它的条目。计数文件丢失或损坏时，全部账号按新条目处理，换新的 `counter_id`，不停机。
-- Cloud 在一个事务里：`counter_id` 与库里相同，更大的值加差值并存下，不更大的不理会也不存；不同或库里没有，加这次的全部并存下。清零（每月重置等）只在 Cloud 做，不通知节点；清零后的第一次上报只存值，不加用量。
+- Cloud 在一个事务里：`counter_id` 与库里相同，更大的值加差值并存下，不更大的不理会也不存；不同或库里没有，加这次的全部并存下。清零（每月重置等）只在 Cloud 做，不通知节点；清零后第一次有增长的上报只存值，不加用量；读不到 Xray 的计数时节点重报旧值，不算有增长。
 
 **关闭与卸载**：关掉模块后，Agent 停止并停用 `akastr-xray.service`，之后不再启动它；配置、程序与计数留在本机，再打开时接着用。卸载 Agent 时一并删除。
 
