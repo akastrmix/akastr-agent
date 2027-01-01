@@ -290,6 +290,51 @@ func TestNothingUnsavedIsReported(t *testing.T) {
 	}
 }
 
+// A counter that could not be saved is not taken for one that was: until it
+// is, its account stays out, or an Agent that restarts would start another and
+// miss what the customer used in between.
+func TestNobodyIsLetInBeforeTheirCounterIsSaved(t *testing.T) {
+	n, seen := newNode(t), newCloud()
+	n.expect(twoInbounds)
+	both := with(twoInbounds, inA, realityTarget("443", alice+","+bob))
+	before := n.customers()
+	fixed := n.breakDisk()
+	for range 3 {
+		if codes := n.apply(both); !strings.Contains(codes, idA+" xray_apply_failed") || n.customers() != before {
+			t.Fatalf("codes %q, let in %q", codes, n.customers())
+		}
+	}
+	fixed()
+	n.expect(both)
+	if !n.use("ak-b2", 3, 30) {
+		t.Fatalf("not let in: %q", n.customers())
+	}
+	n.agent()
+	n.expect(both)
+	seen.take(n.report().Traffic)
+	if got := seen.total["ak-b2"]; got != (usage{3, 30}) {
+		t.Fatalf("Cloud has %+v", got)
+	}
+
+	// Cut off anyway, Xray starts before the disk works again, and what is
+	// used from then on counts as soon as it does.
+	all := with(both, inA, realityTarget("443", alice+","+bob+","+account("ak-d4", testUUID, "", true)))
+	n.crash()
+	_ = n.stop(t.Context())
+	fixed = n.breakDisk()
+	n.apply(all)
+	n.use("ak-d4", 4, 40)
+	n.apply(all)
+	fixed()
+	n.expect(all)
+	n.agent()
+	n.use("ak-d4", 5, 50)
+	seen.take(n.report().Traffic)
+	if got := seen.total["ak-d4"]; got != (usage{9, 90}) {
+		t.Fatalf("Cloud has %+v", got)
+	}
+}
+
 // Whatever happens in whatever order, Cloud never has more than the customers
 // used, and what it lacks was lost only where the plan says so: with an Xray
 // that crashed, a file that was lost or an account that was removed.

@@ -144,17 +144,22 @@ func (t *traffic) collect(ctx context.Context, read func(context.Context) (readi
 
 // admit starts the counters of accounts that have none, before Xray lets them
 // in: at what the running Xray says of them, or at zero with read nil, when no
-// Xray runs and the next one starts from zero as well.
+// Xray runs and the next one starts from zero as well. Nil says that all of
+// them are saved, also those a save before this one failed on.
 func (t *traffic) admit(ctx context.Context, emails map[string]bool, read func(context.Context) (reading, error)) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var missing []string
+	unsaved := false
 	for email := range emails {
 		if _, found := t.accounts[email]; !found {
 			missing = append(missing, email)
 		}
+		if _, found := t.saved[email]; !found {
+			unsaved = true
+		}
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 && !unsaved {
 		return nil
 	}
 	var r reading
