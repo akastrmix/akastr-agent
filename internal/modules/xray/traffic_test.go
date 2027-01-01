@@ -487,3 +487,34 @@ func TestStatusSaysHowXrayIs(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A pass that changed what the status says has it reported at once: on the
+// night of the switch the owner waits for each step to show. The rechecks that
+// find nothing to do stay silent.
+func TestChangesAreReportedAtOnce(t *testing.T) {
+	n := newNode(t)
+	asked := 0
+	n.m.changed = func() { asked++ }
+	n.taken[listenPort{"tcp", 443}] = "xray-linux-amd64"
+	restarted := strings.Replace(firstRelease, `"restart_seq":0`, `"restart_seq":1`, 1)
+	for _, step := range []struct {
+		name  string
+		given map[string]string
+		asked int
+	}{
+		{"waiting for a port", twoInbounds, 1},
+		{"still waiting", twoInbounds, 1},
+		{"running", with(twoInbounds, keyRelease, firstRelease), 2},
+		{"nothing to do", with(twoInbounds, keyRelease, firstRelease), 2},
+		{"a new account", with(twoInbounds, keyRelease, firstRelease, inA, realityTarget("443", alice+","+bob)), 2},
+		{"restarted", with(twoInbounds, keyRelease, restarted), 3},
+	} {
+		n.apply(step.given)
+		if asked != step.asked {
+			t.Errorf("%s: %d reports asked for, not %d", step.name, asked, step.asked)
+		}
+		if step.name == "still waiting" {
+			delete(n.taken, listenPort{"tcp", 443})
+		}
+	}
+}

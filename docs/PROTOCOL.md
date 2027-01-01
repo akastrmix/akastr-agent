@@ -348,7 +348,7 @@ Agent 以固定参数调用 `systemd-run` 运行脚本：脚本经环境变量�
 | `metrics.sample` | `boot_id`、`uptime_seconds`、`cpu`、`load`、`memory`、`swap`、`disk`、`connections`、`processes`、`interfaces`、`system`，见下 |
 | `node.software` | `unit_current`，见下 |
 
-`xray.status`（开了 `xray` 模块的节点才发）每分钟一次，内容没变也发（Cloud 用相邻两份的差算速度，闲着的一分钟也要报出来），每次连接 ready 后立即发送；只保留最新一份，未确认的旧一份原样重发，内容变了才被取代。data 必须且只能包含：
+`xray.status`（开了 `xray` 模块的节点才发）每分钟一次，内容没变也发（Cloud 用相邻两份的差算速度，闲着的一分钟也要报出来），每次连接 ready 后立即发送；一次应用改变了 `state` 或 `reason`、或启动过 Xray 时，也立即发送；只保留最新一份，未确认的旧一份原样重发，内容变了才被取代。data 必须且只能包含：
 
 - `state`：`running`（进程在运行、控制接口有应答）、`waiting`（已准备好，等别的程序让出端口）、`failed`（其余没在运行的情况，包括还没装好）。
 - `reason`：没在运行，或有目标没能生效时的原因，最多 500 个字符，密码、私钥与账号凭据已遮住；一切正常时为 null。

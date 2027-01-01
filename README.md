@@ -15,7 +15,7 @@ Debian 12/13 amd64 节点的唯一推荐入口，是 AkastrCloud 后台生成的
 | `ip_watch` | 定时观测公网 IPv4 与可选 IPv6 并主动上报 | 无（ChangeIP 启用时强制锁定开启） |
 | `changeip` | 调用 HTTP `POST`（仅 `200` 为明确触发）或固定无参本机程序触发换 IP | 需要 `ip_watch` |
 | `ipquality_runner` | 执行固定 commit 与 SHA-256 的官方 IPQuality 脚本（单并发，凭据随任务下发不落盘） | 见 [IPQuality Runner](docs/INSTALLATION.md#ipquality-runner) |
-| `xray` | 按目标运行本机的官方 Xray：入站、账号、出站与规则、IPv6 转发和版本；每分钟上报状态、流量计数与 TCP 连接数，每 5 分钟上报出站是否通，应要求回答最近的运行日志 | 独立的 `akastr-xray.service`，见 [架构说明](docs/ARCHITECTURE.md#9-xray) |
+| `xray` | 按目标运行本机的官方 Xray：入站、账号、出站与规则、IPv6 转发和版本；每分钟及状态变化时上报状态、流量计数与 TCP 连接数，每 5 分钟上报出站是否通，应要求回答最近的运行日志 | 独立的 `akastr-xray.service`，见 [架构说明](docs/ARCHITECTURE.md#9-xray) |
 | `rate_limit` | 按连接账本在默认路由网卡 `clsact egress` 用 `flower` + `police` 限制下载速率 | 需要 `xray` |
 | `connection_records` | 把账号的访问日志与连接关闭时的内核字节/请求数分批上报供审计 | 需要 `xray` |
 | `diagnostics` | 默认关闭；在一次性只读 systemd 沙盒内运行主控转来的 bash 诊断脚本 | 仅在主控开启 AI 授权时执行 |

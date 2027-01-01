@@ -462,6 +462,7 @@ func (m *Module) restart(ctx context.Context, d document, emails map[string]bool
 	if err := m.traffic.admit(ctx, emails, nil); err != nil {
 		slog.Error("counters of new accounts are not saved yet", "error", err.Error())
 	}
+	m.started = true
 	if err := m.host.start(context.WithoutCancel(ctx)); err != nil {
 		slog.Error("Xray service did not start", "error", err.Error())
 		return nil, m.withWords(ctx, errors.New("systemd 没能启动它"))

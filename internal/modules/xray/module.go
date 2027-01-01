@@ -48,8 +48,12 @@ type Module struct {
 	// suspect is an Xray found different from its configuration once,
 	// restarted one a restart did not bring to it.
 	suspect, restarted repair
+	// started is whether this pass has started Xray.
+	started bool
 
 	wake chan struct{}
+	// changed is called after a pass that changed what the status says.
+	changed func()
 	// launching is held from before Xray is stopped until the next one serves.
 	launching sync.Mutex
 
@@ -68,7 +72,7 @@ func New(paths layout.Xray, dir string) *Module {
 	m := &Module{
 		paths: paths, host: service{paths: paths, proc: "/proc"}, control: cli{paths}, share: shareWithXray,
 		traffic: openTraffic(dir), memory: openMemory(dir), programs: programs, downloads: &downloads{programs: programs, kick: make(chan struct{}, 1)},
-		verifyWait: verifyWait, wake: make(chan struct{}, 1),
+		verifyWait: verifyWait, wake: make(chan struct{}, 1), changed: func() {},
 	}
 	m.conclude("", nil, m.stored().document)
 	return m
@@ -78,8 +82,13 @@ func New(paths layout.Xray, dir string) *Module {
 // ports Xray waits for and the configuration that runs now.
 func (m *Module) conclude(reason string, waiting []listenPort, d document) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	news := m.started || m.reason != reason || (len(m.waiting) > 0) != (len(waiting) > 0)
 	m.reason, m.waiting, m.blackholes = reason, waiting, d.blackholes()
+	m.mu.Unlock()
+	m.started = false
+	if news {
+		m.changed()
+	}
 }
 
 // ReopenLog has Xray open its access log again after the file was renamed.

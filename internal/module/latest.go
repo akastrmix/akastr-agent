@@ -11,8 +11,8 @@ import (
 )
 
 // Latest is a Reporter for facts of which only the newest matters, such as a
-// snapshot each minute. It samples when it starts, every interval and
-// whenever a session becomes ready; a failed sample sends nothing. An
+// snapshot each minute. It samples when it starts, every interval, whenever a
+// session becomes ready and when asked to; a failed sample sends nothing. An
 // unacknowledged report is replaced by a sample that says something else,
 // never queued, and sent again as it is while the samples say the same.
 type Latest struct {
@@ -67,7 +67,10 @@ func (l *Latest) tick(ctx context.Context, publish Publish) {
 	_ = publish(report)
 }
 
-func (l *Latest) ControlReady() {
+func (l *Latest) ControlReady() { l.Now() }
+
+// Now has the next sample taken at once instead of when the interval is over.
+func (l *Latest) Now() {
 	select {
 	case l.wake <- struct{}{}:
 	default:

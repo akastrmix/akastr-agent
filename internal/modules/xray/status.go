@@ -52,7 +52,8 @@ type clientConnections struct {
 
 // Status reports each minute even when nothing changed: Cloud reads speed
 // from the difference between two reports, so an idle minute must say so. Its
-// tick is also what counts the traffic.
+// tick is also what counts the traffic. A pass that changed something is
+// reported at once: during a switch the owner waits for it.
 type Status struct {
 	*module.Latest
 	m           *Module
@@ -64,6 +65,7 @@ var _ module.Reporter = (*Status)(nil)
 func NewStatus(m *Module, connections func() ledger.Connections) *Status {
 	s := &Status{m: m, connections: connections}
 	s.Latest = module.NewLatest(KindStatus, statusInterval, s.sample)
+	m.changed = s.Now
 	return s
 }
 
